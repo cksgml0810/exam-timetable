@@ -191,6 +191,48 @@
         h('tbody', rows)));
   }
 
+  let showMap = true;
+  /** 교시별 배치도: 시험실·자습실·편의반·빈 방을 색으로 표시 */
+  function mapCard(state, sl) {
+    if (!state.floorPlan) {
+      return h('p.muted.map-hint', '3단계에서 교실 배치도(한글 .hwpx)를 불러오면 이 교시의 시험실·자습실을 배치도 위에 색으로 볼 수 있습니다. ',
+        h('a.link', { onclick: () => TT.go(3) }, '3단계로'));
+    }
+    const links = TT.planLinks(state);
+    const byCell = new Map();
+    for (const x of sl.rooms) { const l = links.get(x.room.id); if (l) byCell.set(l.cell.key, x); }
+    const mark = (key) => {
+      const x = byCell.get(key);
+      if (!x) return null;
+      const n = x.students.length;
+      let lines;
+      if (x.kind === 'exam') {
+        const bySubj = new Map();
+        x.sections.forEach((q) => bySubj.set(TT.shortName(q.subject), (bySubj.get(TT.shortName(q.subject)) || 0) + q.count));
+        lines = [...bySubj].map(([k, v]) => bySubj.size > 1 ? `${k} ${v}` : k);
+        lines.push(`${n}명`);
+      } else if (x.kind === 'wait') lines = ['자습', `${n}명`];
+      else if (x.kind === 'conv') lines = ['편의반', `${n}명`];
+      else lines = ['비어 있음'];
+      const over = n > x.room.cap;
+      return {
+        cls: KIND[x.kind][1] + (over ? ' fm-over' : ''),
+        name: x.room.name,
+        lines,
+        title: `${x.room.name} · ${KIND[x.kind][0]} ${n}명 / 최대 ${x.room.cap}명` + (x.kind === 'exam' ? '\n' + x.sections.map((q) => `${TT.shortName(q.subject)} ${q.label} ${q.count}명`).join('\n') : ''),
+      };
+    };
+    const off = sl.rooms.filter((x) => !links.has(x.room.id));
+    const legend = h('div.fm-legend', Object.values(KIND).map(([t, c]) => h('span.fm-key.' + c, t)), h('span.fm-key.fm-other', '다른 교실'));
+    return h('div.card.map-card',
+      h('div.card-head',
+        h('div', h('h3', `배치도로 보기 · ${slotTitle(state, sl)}`), legend),
+        h('button.btn.ghost', { onclick: () => { showMap = !showMap; TT.render(); } }, showMap ? '접기' : '펼치기')),
+      showMap ? TT.floorMap({ floors: TT.planFloors(state, links), mark }) : null,
+      showMap && off.length ? h('p.muted', '배치도에 없는 방: ', off.map((x) => `${x.room.name}(${KIND[x.kind][0]}${x.kind === 'empty' ? '' : ' ' + x.students.length + '명'})`).join(', '),
+        ' — 3단계 [교실 배치도]에서 연결할 수 있습니다.') : null);
+  }
+
   function render(state, idx) {
     const pl = TT.placeAll(state, idx);
     if (!pl.slots.length) {
@@ -262,7 +304,7 @@
         h('td', splitCell(sl, u, splits[u.sec.id])),
         h('td', overrides[u.sec.id] || splits[u.sec.id] ? h('span.badge.warn', '직접 지정') : h('span.muted', '자동'))))));
 
-    return h('div.stack', settings, convCard(state, idx, pl), tabs,
+    return h('div.stack', settings, convCard(state, idx, pl), tabs, mapCard(state, sl),
       h('div.card', head, errors,
         h('p.muted.drag-hint', '직접 조정: 방 카드의 [자동 ▾]에서 시험실/자습실/사용 안 함을 정하거나, 시험실 카드를 다른 방 카드에 끌어다 놓아 바꾸세요.'),
         h('div.room-grid', sl.rooms.map((x) => roomCard(x, sl, roles))),

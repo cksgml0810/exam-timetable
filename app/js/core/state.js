@@ -58,6 +58,8 @@
     seatSeed: 1,
     studentNotice: TT.DEFAULT_NOTICE, // 학생별 시간표 아래 공통 안내 문구 (빈칸이면 넣지 않음)
     roomNotice: '', // 고사실 시간표 아래 공통 안내 문구 (빈칸이면 넣지 않음)
+    floorPlan: null, // 교실 배치도 { fileName, floors } : 3단계에서 한글(.hwpx) 파일로 불러옴
+    planLinks: {}, // 고사실id → 배치도 칸 key ('-' = 배치도에 없음) : 이름이 달라 직접 연결한 방
   });
 
   TT.slotKey = (dayId, periodId) => dayId + '|' + periodId;

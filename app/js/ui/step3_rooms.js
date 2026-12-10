@@ -10,6 +10,81 @@
     return m;
   }
 
+  async function importPlan(file) {
+    try {
+      if (/\.hwp$/i.test(file.name)) throw new Error('.hwp 파일은 바로 읽을 수 없습니다. 한글에서 [파일 → 다른 이름으로 저장 → 파일 형식: HWPX 문서]로 저장해서 올려 주세요.');
+      const floors = TT.parseHwpx(new Uint8Array(await file.arrayBuffer()));
+      up((s) => { s.floorPlan = { fileName: file.name, floors }; s.planLinks = {}; });
+      const n = TT.planLinks(TT.store.state).size;
+      TT.toast(`배치도 ${floors.length}개 층을 불러왔습니다. 고사실 ${n}개를 자동으로 찾았습니다.`, 'ok');
+    } catch (e) {
+      TT.toast(e.message, 'err');
+    }
+  }
+
+  const openState = { links: null, preview: false };
+  /** 교실 배치도(.hwpx) 불러오기 + 고사실 ↔ 배치도 칸 연결 */
+  function planCard(state) {
+    const input = h('input', { type: 'file', accept: '.hwpx,.hwp', style: { display: 'none' }, onchange: (e) => e.target.files[0] && importPlan(e.target.files[0]) });
+    const plan = state.floorPlan;
+    const zone = h('div.dropzone.slim', {
+      onclick: () => input.click(),
+      ondragover: (e) => { e.preventDefault(); zone.classList.add('over'); },
+      ondragleave: () => zone.classList.remove('over'),
+      ondrop: (e) => { e.preventDefault(); zone.classList.remove('over'); e.dataTransfer.files[0] && importPlan(e.dataTransfer.files[0]); },
+    }, input, h('div.dz-icon', '⌂'),
+    h('div', h('strong', plan ? '다른 배치도로 바꾸기' : '교실 배치도 한글 파일(.hwpx)을 끌어다 놓거나 클릭하세요'),
+      h('p.muted', '층마다 표로 그린 배치도를 읽어 7단계에서 교시별 시험실·자습실을 배치도 위에 색으로 보여 줍니다. (.hwp는 한글에서 HWPX로 저장해서 올려 주세요)')));
+    const headRow = h('div.card-head',
+      h('div', h('h3', '교실 배치도 (선택)'),
+        plan ? h('p.muted', `${plan.fileName} · ${plan.floors.map((f) => f.name).join(', ')}`) : null),
+      plan ? h('button.btn.ghost', { onclick: () => confirm('불러온 배치도를 지울까요?') && up((s) => { s.floorPlan = null; s.planLinks = {}; }) }, '배치도 지우기') : null);
+    if (!plan) return h('div.card', headRow, zone);
+
+    const links = TT.planLinks(state);
+    const cells = TT.planCells(state);
+    const byFloor = new Map();
+    cells.forEach((c) => { if (!byFloor.has(c.floor)) byFloor.set(c.floor, []); byFloor.get(c.floor).push(c); });
+    const setLink = (roomId, v) => up((s) => {
+      s.planLinks = { ...(s.planLinks || {}) };
+      if (v) s.planLinks[roomId] = v; else delete s.planLinks[roomId];
+    });
+    const manual = state.planLinks || {};
+    const missing = state.rooms.filter((r) => !links.has(r.id) && manual[r.id] !== '-');
+    const rows = state.rooms.map((r) => {
+      const l = links.get(r.id);
+      const sel = manual[r.id] || '';
+      return h('tr' + (!l && sel !== '-' ? '.row-warn' : ''),
+        h('td', r.name), h('td.muted', TT.ROOM_TYPES[r.type]),
+        h('td', h('select', { onchange: (e) => setLink(r.id, e.target.value) },
+          h('option', { value: '', selected: !sel }, l && !l.manual ? `자동: ${l.floor.name} ${l.cell.text.replace(/\n/g, ' ')}` : '자동: 못 찾음'),
+          h('option', { value: '-', selected: sel === '-' }, '배치도에 없음'),
+          [...byFloor].map(([f, list]) => h('optgroup', { label: f },
+            list.map((c) => h('option', { value: c.key, selected: sel === c.key }, `${f} ${c.text}`)))))),
+        h('td', l ? (l.manual ? h('span.badge.warn', '직접 연결') : h('span.badge.ok', '자동 연결')) : sel === '-' ? h('span.muted', '표시 안 함') : h('span.badge.err', '연결 필요')));
+    });
+    const floors = TT.planFloors(state, links);
+    const roomOf = new Map([...links].map(([id, l]) => [l.cell.key, state.rooms.find((r) => r.id === id)]));
+    const map = TT.floorMap({
+      floors,
+      mark: (key) => {
+        const r = roomOf.get(key);
+        return r ? { cls: 'k-linked', name: r.name, lines: [TT.ROOM_TYPES[r.type]] } : null;
+      },
+    });
+    return h('div.card', headRow, zone,
+      h('div.summary-line',
+        h('span', `고사실 ${state.rooms.length}개 중 ${links.size}개 연결`),
+        missing.length ? TT.badge('warn', `연결 필요 ${missing.length}개`) : TT.badge('ok', '모두 연결됨')),
+      h('p.muted', '고사실 이름과 배치도 칸의 글자가 같으면 자동으로 연결합니다 (예: 지성관 ↔ 지성관(강의실)). 못 찾은 방은 오른쪽에서 배치도 칸을 직접 고르세요.'),
+      h('details.plan-links', { open: (openState.links ?? missing.length > 0) || null, ontoggle: (e) => (openState.links = e.target.open) },
+        h('summary', '고사실별 배치도 위치'),
+        h('table.tbl', h('thead', h('tr', h('th', '고사실'), h('th', '유형'), h('th', '배치도 칸'), h('th', ''))), h('tbody', rows))),
+      h('details.plan-preview', { open: openState.preview || null, ontoggle: (e) => (openState.preview = e.target.open) },
+        h('summary', '배치도 미리 보기 (연결된 방 표시)'),
+        map));
+  }
+
   function render(state, idx) {
     const classes = TT.classList(state);
     const sizes = classSizes(idx);
@@ -86,7 +161,7 @@
         h('p', h('strong', '편의반'), ' — 1단계에서 편의반으로 지정한 학생들이 응시하는 고사실.'),
         h('p', h('strong', '자습 사용'), ' — 체크한 방은 시험이 없을 때 자습실로 씁니다. 특별실은 기본으로 꺼져 있습니다.')));
 
-    return h('div.stack', classCard, roomCard);
+    return h('div.stack', classCard, roomCard, planCard(state));
   }
 
   TT.registerStep({
