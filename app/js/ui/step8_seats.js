@@ -5,6 +5,7 @@
   const up = TT.store.update;
   let selKey = null;
   let selRoom = null;
+  let showMap = true;
 
   function seatGrid(state, idx, x) {
     const { cols, rows } = TT.seatLayout(state, x.students.length, x.room);
@@ -61,11 +62,22 @@
       layoutPicker(state.seatCols || 5, state.seatRows || 7, (c, r) => up((s) => { s.seatCols = c; s.seatRows = r; })),
       custom.length ? h('p.muted', '따로 정한 고사실: ', custom.map((r) => `${r.name}(${r.seatCols}×${r.seatRows})`).join(', ')) : null);
 
-    const pickers = h('div.rule-row',
-      h('select', { onchange: (e) => { selKey = e.target.value; TT.render(); } },
-        pl.slots.map((s) => h('option', { value: s.key, selected: s.key === selKey }, `${TT.dayLabel(state, s.dayId)} ${pname(s.periodId)} · ${s.subjects.map(TT.shortName).join(', ')}`))),
-      h('div.chips', used.map((y) => h('button.chip' + (y.room.id === selRoom ? '.on' : ''), { onclick: () => { selRoom = y.room.id; TT.render(); } },
-        y.room.name, h('small', ` ${y.kind === 'wait' ? '자습' : y.kind === 'conv' ? '편의' : ''} ${y.students.length}`)))));
+    const pick = (id) => { selRoom = id; TT.render(); };
+    const groups = [['exam', '시험실', 'k-exam'], ['conv', '편의반', 'k-conv'], ['wait', '자습실', 'k-wait']]
+      .map(([k, name, cls]) => [name, cls, used.filter((y) => y.kind === k)]).filter((g) => g[2].length);
+    const tile = (y, cls) => h('button.ov-tile.' + cls + (y.room.id === selRoom ? '.on' : '') + (y.students.length > y.room.cap ? '.over' : ''), { onclick: () => pick(y.room.id) },
+      h('strong', y.room.name),
+      h('span', y.kind === 'exam' ? [...new Set(y.sections.map((q) => TT.shortName(q.subject)))].join(', ') : y.kind === 'wait' ? '자습' : '편의반'),
+      h('small', `${y.students.length}명 / ${y.room.cap}`));
+    const overview = h('div.card',
+      h('div.card-head',
+        h('div', h('h3', '교시 전체 배치'),
+          h('p.muted', groups.map(([name, , list]) => `${name} ${list.length}개 (${list.reduce((t, y) => t + y.students.length, 0)}명)`).join(' · ') + ` — 감독 ${used.length}명 · 방을 누르면 아래에 좌석이 나옵니다.`)),
+        h('select', { onchange: (e) => { selKey = e.target.value; TT.render(); } },
+          pl.slots.map((s) => h('option', { value: s.key, selected: s.key === selKey }, `${TT.dayLabel(state, s.dayId)} ${pname(s.periodId)} · ${s.subjects.map(TT.shortName).join(', ')}`)))),
+      groups.map(([name, cls, list]) => h('div.ov-group', h('div.ov-label', name), h('div.ov-tiles', list.map((y) => tile(y, cls))))),
+      state.floorPlan ? h('details.plan-preview', { open: showMap || null, ontoggle: (e) => (showMap = e.target.open) },
+        h('summary', '배치도로 보기'), TT.slotMapLegend(), TT.slotFloorMap(state, sl, { selected: selRoom, onPick: pick })) : null);
 
     const lay = x && TT.seatLayout(state, x.students.length, x.room);
     const setRoomLayout = (c, r) => up((s) => {
@@ -73,7 +85,7 @@
       if (c == null) { delete room.seatCols; delete room.seatRows; } else { room.seatCols = c; room.seatRows = r; }
     });
     const preview = x ? h('div.card',
-      h('div.card-head', h('h3', `${x.room.name} — ${x.kind === 'wait' ? '자습실' : x.kind === 'conv' ? '편의반' : x.sections.map((q) => `${TT.shortName(q.subject)} ${q.label}`).join(', ')}`),
+      h('div.card-head', h('h3', `${x.room.name} 좌석 — ${x.kind === 'wait' ? '자습실' : x.kind === 'conv' ? '편의반' : x.sections.map((q) => `${TT.shortName(q.subject)} ${q.label}`).join(', ')}`),
         h('span.muted', `${x.students.length}명 / 최대 ${x.room.cap}명`)),
       h('div.room-layout',
         h('strong', `${x.room.name} 좌석 모양`),
@@ -82,7 +94,7 @@
         lay.rows > (x.room.seatRows || state.seatRows || 7) ? h('span.text-warn', `인원이 많아 ${lay.rows}석까지 줄을 늘렸습니다.`) : null),
       seatGrid(state, idx, x)) : null;
 
-    return h('div.stack', settings, layoutCard, h('div.card', pickers), preview);
+    return h('div.stack', settings, layoutCard, overview, preview);
   }
 
   TT.registerStep({ n: 8, title: '좌석', desc: '고사실별 좌석 번호 순서를 정하고 배치도를 확인합니다.', render, status: () => null });

@@ -53,7 +53,8 @@
     roomMode: 'cluster', // 시험실: 'cluster' 한 묶음으로 모으기 | 'own' 분반을 자기 반 교실에
     clusterAt: 'front', // 묶음 위치: 'front' 앞 번호부터 | 'best' 분반 교실이 가장 많이 들어가는 위치
     roomRoles: {}, // 'dayId|periodId' → { 고사실id: 'exam'|'wait'|'off' } : 방 용도 직접 지정
-    waitMode: 'even', // 자습 배치: 'even' 학번순 고르게 | 'own' 자기 반 교실 우선
+    waitMode: 'even', // 자습 배치: 'even' 학번순 고르게 | 'fewest' 자습실 수 최소 | 'own' 자기 반 교실 우선
+    waitCounts: {}, // 'dayId|periodId' → { 고사실id: 인원 } : 자습실 인원 직접 지정 (0 = 사용 안 함)
     seatMode: 'id', // 좌석: 'id' 학번순 | 'random' 무작위
     seatSeed: 1,
     studentNotice: TT.DEFAULT_NOTICE, // 학생별 시간표 아래 공통 안내 문구 (빈칸이면 넣지 않음)

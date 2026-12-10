@@ -21,12 +21,44 @@
         if (c.label) return h('div.fm-label', { style: pos }, c.text.replace(/\n/g, ''));
         const m = opts.mark(c.key);
         if (!m) return h('div.fm-cell', { style: pos, title: c.text.replace(/\n/g, ' ') }, c.text.replace(/\n/g, ' '));
-        return h('div.fm-cell.fm-room', { class: m.cls, style: pos, title: m.title || '' },
+        return h('div.fm-cell.fm-room', { class: m.cls, style: pos, title: m.title || '', onclick: m.onclick },
           h('div.fm-name', m.name),
           (m.lines || []).map((l) => h('div.fm-line', l)));
       }));
       return h('div.fmap-floor', h('div.fmap-title', f.name), h('div.fmap-scroll', grid));
     }));
+  };
+
+  const KIND = { exam: ['시험', 'k-exam'], wait: ['자습', 'k-wait'], conv: ['편의반', 'k-conv'], empty: ['비어 있음', 'k-empty'] };
+  TT.slotMapLegend = () => h('div.fm-legend', Object.values(KIND).map(([t, c]) => h('span.fm-key.' + c, t)), h('span.fm-key.fm-other', '다른 교실'));
+
+  /** 한 교시의 배치를 배치도 위에 색칠 (opts.selected: 강조할 방id, opts.onPick(roomId): 방을 누르면) */
+  TT.slotFloorMap = function (state, sl, opts = {}) {
+    const links = TT.planLinks(state);
+    const byCell = new Map();
+    for (const x of sl.rooms) { const l = links.get(x.room.id); if (l) byCell.set(l.cell.key, x); }
+    const mark = (key) => {
+      const x = byCell.get(key);
+      if (!x) return null;
+      const n = x.students.length;
+      let lines;
+      if (x.kind === 'exam') {
+        const bySubj = new Map();
+        x.sections.forEach((q) => bySubj.set(TT.shortName(q.subject), (bySubj.get(TT.shortName(q.subject)) || 0) + q.count));
+        lines = [...bySubj].map(([k, v]) => (bySubj.size > 1 ? `${k} ${v}` : k));
+        lines.push(`${n}명`);
+      } else if (x.kind === 'wait') lines = ['자습', `${n}명`];
+      else if (x.kind === 'conv') lines = ['편의반', `${n}명`];
+      else lines = ['비어 있음'];
+      return {
+        cls: KIND[x.kind][1] + (n > x.room.cap ? ' fm-over' : '') + (opts.selected === x.room.id ? ' fm-sel' : '') + (opts.onPick && n ? ' fm-pick' : ''),
+        name: x.room.name,
+        lines,
+        title: `${x.room.name} · ${KIND[x.kind][0]} ${n}명 / 최대 ${x.room.cap}명` + (x.kind === 'exam' ? '\n' + x.sections.map((q) => `${TT.shortName(q.subject)} ${q.label} ${q.count}명`).join('\n') : ''),
+        onclick: opts.onPick && n ? () => opts.onPick(x.room.id) : null,
+      };
+    };
+    return TT.floorMap({ floors: TT.planFloors(state, links), mark });
   };
 
   /** 연결된 고사실이 있는 층만 (없으면 전체) */

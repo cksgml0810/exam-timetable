@@ -191,6 +191,62 @@
         h('tbody', rows)));
   }
 
+  const setWait = (key, counts) => up((s) => {
+    s.waitCounts = { ...(s.waitCounts || {}) };
+    if (counts && Object.keys(counts).length) s.waitCounts[key] = counts; else delete s.waitCounts[key];
+  });
+
+  /** 자습실 배치: 방마다 자습 인원을 직접 정해 자습실(감독) 수 줄이기 */
+  function waitCard(state, sl) {
+    if (!sl.waiting) return null;
+    const cands = sl.waitRoomIds.map((id) => sl.rooms.find((x) => x.room.id === id));
+    const manual = (state.waitCounts || {})[sl.key] || {};
+    const used = sl.rooms.filter((x) => x.kind === 'wait');
+    const placed = used.reduce((t, x) => t + x.students.length, 0);
+    const caps = cands.map((x) => x.room.cap).sort((a, b) => b - a);
+    let min = 0;
+    for (let c = 0; c < sl.waiting && min < caps.length;) c += caps[min++];
+    const fewest = () => {
+      const share = TT.waitShares(cands.map((x) => x.room), sl.waiting, 'fewest');
+      setWait(sl.key, Object.fromEntries(cands.map((x) => [x.room.id, share.get(x.room.id) || 0])));
+    };
+    const setOne = (roomId, v) => {
+      const m = { ...manual };
+      if (v === '' || v == null) delete m[roomId]; else m[roomId] = Math.max(0, +v | 0);
+      setWait(sl.key, m);
+    };
+    const rows = cands.map((x) => {
+      const n = x.students.length;
+      const isManual = manual[x.room.id] != null;
+      return h('tr' + (n ? '' : '.row-off'),
+        h('td', h('strong', x.room.name)),
+        h('td.muted', TT.ROOM_TYPES[x.room.type]),
+        h('td.num', x.room.cap),
+        h('td', h('input.cap-input', {
+          type: 'number', min: 0, value: n, title: '이 교시 이 방의 자습 인원 (0 = 사용 안 함)',
+          class: n > x.room.cap ? 'over' : '',
+          onchange: (e) => setOne(x.room.id, e.target.value),
+        }), h('span.muted', ' 명')),
+        h('td', n ? h('span.muted', `${x.students[0].id} ~ ${x.students[n - 1].id}`) : h('span.muted', '사용 안 함 (감독 없음)')),
+        h('td', isManual
+          ? h('span.btn-row', h('span.badge.warn', '직접 지정'), h('button.btn.icon-btn', { title: '자동으로 되돌리기', onclick: () => setOne(x.room.id, '') }, '×'))
+          : h('span.muted', '자동')));
+    });
+    const short = sl.waiting - placed;
+    return h('div.wait-box',
+      h('div.card-head',
+        h('div', h('h3', '자습실 배치'),
+          h('p.muted', `자습 학생 ${sl.waiting}명 → 자습실 ${used.length}개 사용 (감독 ${used.length}명)` + (cands.length ? ` · 정원으로 보면 최소 ${min}개면 됩니다` : ''))),
+        h('div.btn-row',
+          used.length > min ? h('button.btn.primary', { onclick: fewest }, `자습실 ${min}개로 줄이기`) : null,
+          Object.keys(manual).length ? h('button.btn.ghost', { onclick: () => setWait(sl.key, null) }, '자습 인원 자동으로') : null)),
+      short > 0 ? h('div.alert.warn', `자습 학생 ${short}명이 아직 자습실에 배치되지 않았습니다. 아래 표에서 인원을 늘리세요.`) : null,
+      cands.length ? h('table.tbl.wait-tbl',
+        h('thead', h('tr', h('th', '방'), h('th', '유형'), h('th.num', '정원'), h('th', '자습 인원'), h('th', '학번'), h('th', ''))),
+        h('tbody', rows)) : h('p.muted', '자습실로 쓸 수 있는 방이 없습니다. 3단계에서 자습실을 추가하거나 [자습 사용]을 켜세요.'),
+      h('p.muted', '인원을 직접 적은 방은 그 인원만 받고, 나머지 학생은 적지 않은 방에 나뉩니다. 0명으로 하면 그 교시에는 쓰지 않아 감독이 필요 없습니다. 학생은 학번순으로 위 방부터 채웁니다. 정원보다 많이 넣으면 빨간색으로 표시되며, 모든 교시에 같은 방식을 쓰려면 위 [배치 방식 → 자습(미응시) 학생]에서 [자습실 수를 가장 적게]를 고르세요.'));
+  }
+
   let showMap = true;
   /** 교시별 배치도: 시험실·자습실·편의반·빈 방을 색으로 표시 */
   function mapCard(state, sl) {
@@ -199,36 +255,13 @@
         h('a.link', { onclick: () => TT.go(3) }, '3단계로'));
     }
     const links = TT.planLinks(state);
-    const byCell = new Map();
-    for (const x of sl.rooms) { const l = links.get(x.room.id); if (l) byCell.set(l.cell.key, x); }
-    const mark = (key) => {
-      const x = byCell.get(key);
-      if (!x) return null;
-      const n = x.students.length;
-      let lines;
-      if (x.kind === 'exam') {
-        const bySubj = new Map();
-        x.sections.forEach((q) => bySubj.set(TT.shortName(q.subject), (bySubj.get(TT.shortName(q.subject)) || 0) + q.count));
-        lines = [...bySubj].map(([k, v]) => bySubj.size > 1 ? `${k} ${v}` : k);
-        lines.push(`${n}명`);
-      } else if (x.kind === 'wait') lines = ['자습', `${n}명`];
-      else if (x.kind === 'conv') lines = ['편의반', `${n}명`];
-      else lines = ['비어 있음'];
-      const over = n > x.room.cap;
-      return {
-        cls: KIND[x.kind][1] + (over ? ' fm-over' : ''),
-        name: x.room.name,
-        lines,
-        title: `${x.room.name} · ${KIND[x.kind][0]} ${n}명 / 최대 ${x.room.cap}명` + (x.kind === 'exam' ? '\n' + x.sections.map((q) => `${TT.shortName(q.subject)} ${q.label} ${q.count}명`).join('\n') : ''),
-      };
-    };
     const off = sl.rooms.filter((x) => !links.has(x.room.id));
-    const legend = h('div.fm-legend', Object.values(KIND).map(([t, c]) => h('span.fm-key.' + c, t)), h('span.fm-key.fm-other', '다른 교실'));
+    const legend = TT.slotMapLegend();
     return h('div.card.map-card',
       h('div.card-head',
         h('div', h('h3', `배치도로 보기 · ${slotTitle(state, sl)}`), legend),
         h('button.btn.ghost', { onclick: () => { showMap = !showMap; TT.render(); } }, showMap ? '접기' : '펼치기')),
-      showMap ? TT.floorMap({ floors: TT.planFloors(state, links), mark }) : null,
+      showMap ? TT.slotFloorMap(state, sl) : null,
       showMap && off.length ? h('p.muted', '배치도에 없는 방: ', off.map((x) => `${x.room.name}(${KIND[x.kind][0]}${x.kind === 'empty' ? '' : ' ' + x.students.length + '명'})`).join(', '),
         ' — 3단계 [교실 배치도]에서 연결할 수 있습니다.') : null);
   }
@@ -258,7 +291,8 @@
       h('div.rule-row',
         h('label.rule', h('span', '자습(미응시) 학생'),
           h('select', { onchange: (e) => up((s) => (s.waitMode = e.target.value)) },
-            h('option', { value: 'even', selected: state.waitMode !== 'own' }, '학번순으로 자습실에 고르게'),
+            h('option', { value: 'even', selected: !state.waitMode || state.waitMode === 'even' }, '학번순으로 모든 자습실에 고르게'),
+            h('option', { value: 'fewest', selected: state.waitMode === 'fewest' }, '자습실 수를 가장 적게 (감독 줄이기)'),
             h('option', { value: 'own', selected: state.waitMode === 'own' }, '자기 반 교실이 비어 있으면 그대로'))),
         h('span.muted', '자습실로 쓸 방은 3단계에서 [자습 사용]으로 정합니다.')));
 
@@ -272,8 +306,8 @@
     const head = h('div.card-head',
       h('div', h('h3', `${slotTitle(state, sl)} · ${sl.subjects.map(TT.shortName).join(', ')}`),
         h('p.muted', `응시 ${sl.takers}명 · 자습 ${sl.waiting}명 · 시험실 ${sl.rooms.filter((x) => x.kind === 'exam').length} · 자습실 ${sl.rooms.filter((x) => x.kind === 'wait').length}`)),
-      Object.keys(overrides).length || Object.keys((state.splits || {})[selKey] || {}).length || Object.keys((state.roomRoles || {})[selKey] || {}).length
-        ? h('button.btn.ghost', { onclick: () => up((s) => { delete s.placement[selKey]; if (s.splits) delete s.splits[selKey]; if (s.roomRoles) delete s.roomRoles[selKey]; }) }, '이 교시 자동 배치로 되돌리기') : null);
+      Object.keys(overrides).length || Object.keys((state.splits || {})[selKey] || {}).length || Object.keys((state.roomRoles || {})[selKey] || {}).length || Object.keys((state.waitCounts || {})[selKey] || {}).length
+        ? h('button.btn.ghost', { onclick: () => up((s) => { delete s.placement[selKey]; if (s.splits) delete s.splits[selKey]; if (s.roomRoles) delete s.roomRoles[selKey]; if (s.waitCounts) delete s.waitCounts[selKey]; }) }, '이 교시 자동 배치로 되돌리기') : null);
 
     const overErrs = sl.errors.filter((e) => e.roomId);
     const otherErrs = sl.errors.filter((e) => !e.roomId);
@@ -308,6 +342,7 @@
       h('div.card', head, errors,
         h('p.muted.drag-hint', '직접 조정: 방 카드의 [자동 ▾]에서 시험실/자습실/사용 안 함을 정하거나, 시험실 카드를 다른 방 카드에 끌어다 놓아 바꾸세요.'),
         h('div.room-grid', sl.rooms.map((x) => roomCard(x, sl, roles))),
+        waitCard(state, sl),
         h('h3', '분반별 고사실'),
         h('p.muted', '고사실을 바꾸면 그 방에 있던 다른 분반·자습 학생은 자동으로 다른 방에 다시 배치됩니다. 같은 방을 두 분반에 지정하면 합반됩니다. 일부 인원을 적으면 학번 뒤쪽 학생부터 지정한 방으로 옮깁니다. 방 카드의 숫자 칸에서 최대 수용 인원을 바로 바꿀 수 있습니다(모든 교시 적용).'),
         secTable));

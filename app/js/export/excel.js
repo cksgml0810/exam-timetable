@@ -232,10 +232,10 @@
     });
   }
 
-  /* ---------- 4. 좌석배치도 (교시·고사실 1개 = A4 가로 1장, 꽉 차게) ---------- */
+  /* ---------- 4. 좌석배치도 (교시·고사실 1개 = A4 가로 1장, 꽉 차게) — 시험실·편의반·자습실 모두 ---------- */
   function sheetSeats(ws, ctx) {
     const { state, idx, pl } = ctx;
-    const blocks = pl.slots.flatMap((sl) => sl.rooms.filter((x) => (x.kind === 'exam' || x.kind === 'conv') && ctx.pick(sl, x.room)).map((x) => ({ sl, x })));
+    const blocks = pl.slots.flatMap((sl) => sl.rooms.filter((x) => x.kind !== 'empty' && x.students.length && ctx.pick(sl, x.room)).map((x) => ({ sl, x })));
     const maxCols = Math.max(1, ...blocks.map(({ x }) => TT.seatLayout(state, x.students.length, x.room).cols));
     setup(ws, { landscape: true, cols: fitCols(PAGE.landscape.w, Array(maxCols).fill(1)) });
     let r = 1;
@@ -244,7 +244,7 @@
       const r0 = r;
       const { cols, rows } = TT.seatLayout(state, x.students.length, x.room);
       const off = Math.floor((maxCols - cols) / 2); // 열이 적은 방은 가운데 정렬
-      r = title(ws, r, `좌석배치도 — ${x.room.name}`, maxCols, ctx.examTitle, 20);
+      r = title(ws, r, `좌석배치도 — ${x.room.name}` + (x.kind === 'wait' ? ' (자습실)' : x.kind === 'conv' ? ' (편의반)' : ''), maxCols, ctx.examTitle, 20);
       spacer(ws, r - 1);
       ws.mergeCells(r, 1, r, maxCols);
       cell(ws, r, 1, `${ctx.slotTitle(sl)}   |   ${ctx.usageText(x).replace(/\n/g, ', ')}   |   ${x.students.length}명   |   ${cols}열 × ${rows}석`, { bold: true, fill: C.head, align: 'left', size: 12 });
@@ -495,7 +495,7 @@
     { id: 'overview', name: '전체시간표', desc: '일자·교시 × 고사실 한눈에 보기', build: sheetOverview },
     { id: 'rooms', name: '고사실별시간표', desc: '고사실마다 한 장 (문에 붙이는 용)', build: sheetRoomTimetable },
     { id: 'roster', name: '명렬표', desc: '교시·고사실별 명단 (자습실 포함, 감독 확인란)', build: sheetRoster },
-    { id: 'seats', name: '좌석배치도', desc: '교시·고사실별 좌석 (교탁 기준)', build: sheetSeats },
+    { id: 'seats', name: '좌석배치도', desc: '교시·고사실별 좌석 (교탁 기준, 자습실 포함)', build: sheetSeats },
     { id: 'class', name: '학급별응시현황', desc: '반마다 한 장, 학생별 교시·고사실·좌석', build: sheetByClass },
     { id: 'student', name: '학생별시간표', desc: '학생 1명당 A4 1장 (나눠주기용)', build: sheetByStudent },
     { id: 'labels', name: '봉투라벨', desc: '문제지 봉투 라벨용 데이터', build: sheetLabels },
