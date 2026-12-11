@@ -8,6 +8,8 @@
  *   3) 그 교시 시험이 없는 학생(미응시) → 자습실: 시험에 쓰지 않는 방 중 '자습 사용' 방
  *      waitMode 'even' : 학번순으로 자습실들에 고르게
  *      waitMode 'own'  : 자기 반 교실이 비어 있으면 그대로, 나머지는 남는 자습실에
+ *      waitMode 'fewest': 정원 안에서 가장 적은 수의 자습실만 써서 고르게 (자습 감독 줄이기)
+ *      직접 지정: state.waitCounts[교시][고사실id] = 인원 (0 = 그 교시에 쓰지 않음), 정하지 않은 방은 위 방식대로
  *   4) 좌석 번호: 시험실은 학번순 또는 무작위(seatMode), 자습실은 학번순
  *   roomMode 'cluster'(기본): 필요한 시험실 수만큼 고사실 목록 순서대로 한 묶음(예: 2-1~2-7)을 시험실로,
  *            나머지(2-8~2-13)를 자습실로 — 시험실 사이에 자습실이 끼지 않게
@@ -21,6 +23,26 @@
   const TT = (root.TT = root.TT || {});
 
   TT.waitAllowed = (room) => room.wait ?? (room.type === 'class' || room.type === 'study');
+
+  /** 자습 학생 n명을 방들에 나눌 인원 (방id → 인원). 방 순서대로 학번순으로 채움
+   *  even  : 모든 방에 고르게
+   *  fewest: 정원 안에서 가장 적은 수의 앞쪽 방만 써서 그 방들에 고르게 (자습 감독 줄이기) */
+  TT.waitShares = (rooms, n, mode = 'even') => {
+    const out = new Map(rooms.map((r) => [r.id, 0]));
+    if (!rooms.length || n <= 0) return out;
+    let use = rooms;
+    if (mode === 'fewest') {
+      let cap = 0, k = 0;
+      while (k < rooms.length && cap < n) cap += rooms[k++].cap;
+      use = rooms.slice(0, Math.max(1, k));
+    }
+    const target = Math.ceil(n / use.length);
+    let left = n;
+    for (const r of use) { const t = Math.min(r.cap, target, left); out.set(r.id, t); left -= t; }
+    for (const r of rooms) { const t = Math.min(r.cap - out.get(r.id), left); if (t > 0) { out.set(r.id, out.get(r.id) + t); left -= t; } }
+    if (left > 0) out.set(rooms[rooms.length - 1].id, out.get(rooms[rooms.length - 1].id) + left); // 정원이 모자라면 마지막 방에 (정원 초과로 표시)
+    return out;
+  };
 
   function rng(seed) {
     let a = seed >>> 0;
@@ -206,7 +228,22 @@
       x.students.push({ id: s.id, subject: null });
     };
     let left = waiting.slice().sort((a, b) => byId(a.id, b.id));
-    if (state.waitMode === 'own') {
+    const manual = (state.waitCounts || {})[key] || {};
+    const fixed = waitRooms.filter((r) => manual[r.id] != null);
+    if (fixed.length && left.length) {
+      // 직접 정한 인원: 정한 방은 그 인원만큼, 나머지 학생은 정하지 않은 방에 (배치 방식대로)
+      const autoRooms = waitRooms.filter((r) => manual[r.id] == null);
+      const fixedSum = fixed.reduce((t, r) => t + Math.max(0, manual[r.id] | 0), 0);
+      const share = TT.waitShares(autoRooms, Math.max(0, left.length - fixedSum), state.waitMode === 'fewest' ? 'fewest' : 'even');
+      let i = 0;
+      for (const r of waitRooms) {
+        const n = manual[r.id] != null ? Math.max(0, manual[r.id] | 0) : share.get(r.id) || 0;
+        for (let k = 0; k < n && i < left.length; k++) put(r, left[i++]);
+      }
+      if (i < left.length) {
+        errors.push({ code: '미응시초과', text: `자습 학생 ${left.length - i}명이 자습실에 배치되지 않았습니다. 아래 [자습실 배치]에서 인원을 늘리세요.` });
+      }
+    } else if (state.waitMode === 'own') {
       const rest = [];
       for (const s of left) {
         const r = waitRooms.find((x) => x.type === 'class' && +x.cls === s.cls);
@@ -221,15 +258,12 @@
         else errors.push({ code: '미응시초과', text: `${s.id} ${s.name}: 자습실 자리가 부족합니다.` });
       }
     } else if (left.length) {
-      // 필요한 만큼 방을 쓰되(자습실 전용 우선), 고르게 나눔
+      // even: 쓸 수 있는 자습실 모두에 고르게 / fewest: 정원 안에서 가장 적은 수의 방에 고르게
       const totalCap = waitRooms.reduce((t, r) => t + r.cap, 0);
       if (totalCap < left.length) errors.push({ code: '미응시초과', text: `자습 학생 ${left.length}명 > 자습실 수용 ${totalCap}석. 고사실이나 자습실을 추가하세요.` });
-      const target = Math.ceil(left.length / Math.max(1, waitRooms.length));
+      const share = TT.waitShares(waitRooms, left.length, state.waitMode === 'fewest' ? 'fewest' : 'even');
       let i = 0;
-      for (const r of waitRooms) {
-        const take = Math.min(r.cap, target, left.length - i);
-        for (let k = 0; k < take; k++) put(r, left[i++]);
-      }
+      for (const r of waitRooms) for (let k = 0; k < (share.get(r.id) || 0) && i < left.length; k++) put(r, left[i++]);
       for (const r of waitRooms) while (i < left.length && use.get(r.id).students.length < r.cap) put(r, left[i++]);
     }
 
@@ -265,6 +299,7 @@
       takers: takers.size,
       waiting: waiting.length,
       units,
+      waitRoomIds: waitRooms.map((r) => r.id), // 이 교시에 자습실로 쓸 수 있는 방 (자습실 배치 카드)
       errors,
     };
   };

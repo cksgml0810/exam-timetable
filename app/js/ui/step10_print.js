@@ -8,7 +8,7 @@
   /** by: 'slot' 교시·고사실을 골라서 | 'room' 고사실만 골라서 */
   const KINDS = [
     { id: 'roster', name: '고사실 명렬표', desc: '교시·고사실별 명단 (자습실 포함, 감독 확인란)', by: 'slot' },
-    { id: 'seats', name: '좌석배치도', desc: '교시·고사실별 좌석 (교탁 기준)', by: 'slot', examOnly: true },
+    { id: 'seats', name: '좌석배치도', desc: '교시·고사실별 좌석 (교탁 기준, 자습실 포함)', by: 'slot' },
     { id: 'rooms', name: '고사실 시간표', desc: '고사실마다 한 장 (문에 붙이는 용)', by: 'room' },
   ];
   let kindId = 'roster';
