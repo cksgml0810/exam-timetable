@@ -387,3 +387,6 @@ tr.row-warn td { background: var(--warn-soft); }
 .fm-room.fm-pick { cursor: pointer; }
 .fm-room.fm-pick:hover { filter: brightness(.96); }
 .fm-room.fm-sel { outline: 3px solid var(--accent); outline-offset: 1px; }
+.fm-room.fm-drag { cursor: grab; }
+.fm-room.dragging { opacity: .4; }
+.fm-room.drop { outline: 3px dashed var(--accent-2); outline-offset: 1px; }

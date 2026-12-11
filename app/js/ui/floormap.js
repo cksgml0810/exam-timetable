@@ -21,7 +21,7 @@
         if (c.label) return h('div.fm-label', { style: pos }, c.text.replace(/\n/g, ''));
         const m = opts.mark(c.key);
         if (!m) return h('div.fm-cell', { style: pos, title: c.text.replace(/\n/g, ' ') }, c.text.replace(/\n/g, ' '));
-        return h('div.fm-cell.fm-room', { class: m.cls, style: pos, title: m.title || '', onclick: m.onclick },
+        return h('div.fm-cell.fm-room', { ...(m.attrs || {}), class: m.cls + (m.attrs?.draggable ? ' fm-drag' : ''), style: pos, title: m.title || '', onclick: m.onclick },
           h('div.fm-name', m.name),
           (m.lines || []).map((l) => h('div.fm-line', l)));
       }));
@@ -56,6 +56,7 @@
         lines,
         title: `${x.room.name} · ${KIND[x.kind][0]} ${n}명 / 최대 ${x.room.cap}명` + (x.kind === 'exam' ? '\n' + x.sections.map((q) => `${TT.shortName(q.subject)} ${q.label} ${q.count}명`).join('\n') : ''),
         onclick: opts.onPick && n ? () => opts.onPick(x.room.id) : null,
+        attrs: opts.drag ? opts.drag(x) : null,
       };
     };
     return TT.floorMap({ floors: TT.planFloors(state, links), mark });

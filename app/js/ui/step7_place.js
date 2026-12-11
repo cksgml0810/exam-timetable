@@ -74,22 +74,67 @@
     s.roomRoles[key] = m;
   });
 
-  /** 방 카드 끌어 놓기: 시험실 A를 B에 놓으면 A의 분반 ↔ B의 분반 맞바꾸기 (B가 자습·빈 방이면 A의 분반만 B로 이동) */
+  /** 방 끌어 놓기 (방 카드·배치도 공통). A를 B에 놓으면
+   *  시험실 → 시험실: 분반 맞바꾸기      시험실 → 빈 방: 분반만 옮기기
+   *  시험실 ↔ 자습실: 시험과 자습 자리를 맞바꾸기 (인원 그대로)
+   *  자습실 → 빈 방: 자습실을 그 방으로 옮기기 (예: 2-9 자습 → 지성관)
+   *  자습실 → 자습실: 두 자습실을 하나로 합치기 (감독 줄이기)
+   *  빈 방을 끌어 놓으면 반대 방향으로 옮김. 편의반은 옮기지 않음 */
   function dropRoom(sl, fromId, toId) {
     if (fromId === toId) return;
-    const a = sl.rooms.find((x) => x.room.id === fromId);
-    const b = sl.rooms.find((x) => x.room.id === toId);
-    if (a.kind !== 'exam' || b.room.type === 'convenience') return;
+    let a = sl.rooms.find((x) => x.room.id === fromId);
+    let b = sl.rooms.find((x) => x.room.id === toId);
+    if (!a || !b) return;
+    if (a.kind === 'conv' || b.kind === 'conv' || a.room.type === 'convenience' || b.room.type === 'convenience') {
+      TT.toast('편의반 고사실은 위 [편의반 학생]에서 학생별로 옮기세요.', 'warn');
+      return;
+    }
+    if (a.kind === 'empty') { if (b.kind === 'empty') return; [a, b] = [b, a]; }
+    const key = sl.key;
+    const aId = a.room.id, bId = b.room.id;
+    const moveSections = (m, from, to) => from.sections.filter((q) => q.part !== 2).forEach((q) => (m[q.id] = to));
     up((s) => {
       s.placement = s.placement || {};
-      const m = { ...(s.placement[sl.key] || {}) };
-      a.sections.filter((q) => q.part !== 2).forEach((q) => (m[q.id] = toId));
-      if (b.kind === 'exam') b.sections.filter((q) => q.part !== 2).forEach((q) => (m[q.id] = fromId));
-      s.placement[sl.key] = m;
-      // 옮겨 간 방이 '자습/사용 안 함'으로 지정돼 있었다면 해제
-      if (s.roomRoles?.[sl.key]) { delete s.roomRoles[sl.key][toId]; if (b.kind !== 'exam') delete s.roomRoles[sl.key][fromId]; }
+      s.roomRoles = s.roomRoles || {};
+      s.waitCounts = s.waitCounts || {};
+      const m = { ...(s.placement[key] || {}) };
+      const roles = { ...(s.roomRoles[key] || {}) };
+      const waitInvolved = a.kind === 'wait' || b.kind === 'wait';
+      // 지금 자습 인원을 그대로 적어 두고(다른 자습실은 바뀌지 않게) 옮길 방만 고침
+      const counts = waitInvolved ? Object.fromEntries(sl.waitRoomIds.map((id) => [id, sl.rooms.find((x) => x.room.id === id).students.length])) : null;
+      if (a.kind === 'exam') {
+        moveSections(m, a, bId);
+        if (b.kind === 'exam') moveSections(m, b, aId);
+        delete roles[bId];
+        if (b.kind === 'wait') { counts[aId] = counts[bId]; delete counts[bId]; roles[aId] = 'wait'; }
+        else if (b.kind === 'empty') delete roles[aId];
+      } else { // a: 자습실
+        const n = a.students.length;
+        if (b.kind === 'exam') {
+          moveSections(m, b, aId);
+          delete roles[aId];
+          counts[bId] = n; delete counts[aId]; roles[bId] = 'wait';
+        } else if (b.kind === 'empty') {
+          counts[bId] = n; counts[aId] = 0; roles[bId] = 'wait';
+        } else { // 자습실 + 자습실 → 합치기
+          counts[bId] = (counts[bId] || 0) + n; counts[aId] = 0;
+          if (counts[bId] > b.room.cap) TT.toast(`${b.room.name}: ${counts[bId]}명으로 정원(${b.room.cap}명)을 넘습니다. 최대 수용을 늘리거나 인원을 조정하세요.`, 'warn');
+        }
+      }
+      s.placement[key] = m;
+      s.roomRoles[key] = roles;
+      if (counts) s.waitCounts[key] = counts;
     });
   }
+
+  const dragAttrs = (sl, x) => ({
+    draggable: x.kind === 'exam' || x.kind === 'wait' ? 'true' : null,
+    ondragstart: (e) => { e.dataTransfer.setData('text/room', x.room.id); e.currentTarget.classList.add('dragging'); },
+    ondragend: (e) => e.currentTarget.classList.remove('dragging'),
+    ondragover: (e) => { if (x.room.type !== 'convenience') { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
+    ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+    ondrop: (e) => { e.preventDefault(); e.currentTarget.classList.remove('drop'); const from = e.dataTransfer.getData('text/room'); from && dropRoom(sl, from, x.room.id); },
+  });
 
   function roomCard(x, sl, roles) {
     const [kindText, kindCls] = KIND[x.kind];
@@ -110,14 +155,7 @@
     h('option', { value: 'exam', selected: role === 'exam' }, '시험실로'),
     h('option', { value: 'wait', selected: role === 'wait' }, '자습실로'),
     h('option', { value: 'off', selected: role === 'off' }, '사용 안 함'));
-    return h('div.room-card.' + kindCls + (over ? '.over' : ''), {
-      draggable: x.kind === 'exam' ? 'true' : null,
-      ondragstart: (e) => { e.dataTransfer.setData('text/room', x.room.id); e.currentTarget.classList.add('dragging'); },
-      ondragend: (e) => e.currentTarget.classList.remove('dragging'),
-      ondragover: (e) => { if (x.room.type !== 'convenience') { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
-      ondragleave: (e) => e.currentTarget.classList.remove('drop'),
-      ondrop: (e) => { e.preventDefault(); const from = e.dataTransfer.getData('text/room'); from && dropRoom(sl, from, x.room.id); },
-    },
+    return h('div.room-card.' + kindCls + (over ? '.over' : ''), dragAttrs(sl, x),
       h('div.rc-head', h('strong', x.room.name), h('span.kind', kindText)),
       body,
       h('div.cap',
@@ -261,7 +299,8 @@
       h('div.card-head',
         h('div', h('h3', `배치도로 보기 · ${slotTitle(state, sl)}`), legend),
         h('button.btn.ghost', { onclick: () => { showMap = !showMap; TT.render(); } }, showMap ? '접기' : '펼치기')),
-      showMap ? TT.slotFloorMap(state, sl) : null,
+      showMap ? h('p.muted.drag-hint', '배치도에서 방을 끌어다 다른 방에 놓으면 바뀝니다 — 자습실 → 빈 방: 자습실 옮기기 (예: 2-9 → 지성관) · 자습실 → 자습실: 합치기 · 시험실 ↔ 자습실: 맞바꾸기 · 시험실 → 시험실: 분반 맞바꾸기') : null,
+      showMap ? TT.slotFloorMap(state, sl, { drag: (x) => dragAttrs(sl, x) }) : null,
       showMap && off.length ? h('p.muted', '배치도에 없는 방: ', off.map((x) => `${x.room.name}(${KIND[x.kind][0]}${x.kind === 'empty' ? '' : ' ' + x.students.length + '명'})`).join(', '),
         ' — 3단계 [교실 배치도]에서 연결할 수 있습니다.') : null);
   }
@@ -340,7 +379,7 @@
 
     return h('div.stack', settings, convCard(state, idx, pl), tabs, mapCard(state, sl),
       h('div.card', head, errors,
-        h('p.muted.drag-hint', '직접 조정: 방 카드의 [자동 ▾]에서 시험실/자습실/사용 안 함을 정하거나, 시험실 카드를 다른 방 카드에 끌어다 놓아 바꾸세요.'),
+        h('p.muted.drag-hint', '직접 조정: 방 카드의 [자동 ▾]에서 시험실/자습실/사용 안 함을 정하거나, 시험실·자습실 카드를 다른 방 카드에 끌어다 놓아 바꾸세요 (배치도에서도 됩니다).'),
         h('div.room-grid', sl.rooms.map((x) => roomCard(x, sl, roles))),
         waitCard(state, sl),
         h('h3', '분반별 고사실'),
