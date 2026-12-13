@@ -72,6 +72,33 @@ eq('복도 감독 0 → 복도 없음', TT.dDuties(ds).filter((d) => d.type === 
 ds.settings.hallSize = 5;
 duties = TT.dDuties(ds);
 
+/* ---- 복도 감독 일부만 ---- */
+const hallKey = TT.dGroupKey(s1.key, 'gb', 'hall');
+ds.groups[hallKey] = [];
+eq('복도 감독 없음(빈 구역)은 그대로 지킴', TT.dDuties(ds).filter((d) => d.slotKey === s1.key && d.gradeId === 'gb' && d.type === 'hall').length, 0);
+const examIds = s1.byGrade.get('gb').rooms.filter((x) => x.kind === 'exam').map((x) => x.room.id);
+ds.groups[hallKey] = [[examIds[0]]];
+eq('복도 감독은 일부 시험실만 넣어도 됨', TT.dDuties(ds).filter((d) => d.slotKey === s1.key && d.gradeId === 'gb' && d.type === 'hall').map((d) => d.rooms), [[examIds[0]]]);
+delete ds.groups[hallKey];
+
+/* ---- 교실 배치도: 층이 다르면 묶지 않고, 배치도 위치 순서로 묶음 ---- */
+const cell = (r, c, text, i) => ({ key: `f${i}:${r}-${c}`, r, c, rs: 1, cs: 1, text });
+const floor = (i, name, names) => ({ id: 'f' + i, name, rows: 1, cols: names.length, colW: names.map(() => 1), rowH: [1], cells: names.map((t, c) => cell(0, c, t, i)) });
+// 3층: 2-4 2-3 2-2 2-1 (오른쪽→왼쪽 번호), 2층: 2-5 ~ 2-9
+ds.floorPlan = { fileName: 'plan.hwpx', floors: [floor(0, '3층', ['2-4', '2-3', '2-2', '2-1']), floor(1, '2층', ['2-5', '2-6', '2-7', '2-8', '2-9'])] };
+eq('배치도 자동 연결 (2학년 9개 방)', TT.dLinks(ds, gb).size, 9);
+const s2 = TT.dSlots(ds).find((x) => x.key === s1.key);
+const waitG = TT.dGroups(ds, s2.key, gb, s2.byGrade.get('gb'), 'wait');
+const nameOfId = (id) => g2.rooms.find((r) => r.id === id).name;
+const floorOfName = (n) => (['2-1', '2-2', '2-3', '2-4'].includes(n) ? 3 : 2);
+eq('자습 구역은 층을 넘지 않음', waitG.groups.every((grp) => new Set(grp.map((id) => floorOfName(nameOfId(id)))).size === 1), true);
+const planSeq = ['2-4', '2-3', '2-2', '2-1', '2-5', '2-6', '2-7', '2-8', '2-9'];
+eq('배치도 위치 순서(층 → 왼쪽부터)', waitG.rooms.map((r) => r.name), planSeq.filter((n) => waitG.rooms.some((r) => r.name === n)));
+ds.planLinks = { gb: { [g2.rooms.find((r) => r.name === '2-9').id]: '-' } };
+eq('직접 "배치도에 없음"으로 지정', TT.dLinks(ds, gb).size, 8);
+ds.floorPlan = null; ds.planLinks = {};
+duties = TT.dDuties(ds);
+
 /* ---- 자동 배치 ---- */
 ds.auto = TT.dAutoAssign(ds, duties);
 let r = TT.dResolve(ds, duties);

@@ -213,43 +213,57 @@
 
   /* ---------- 3. 감독 구역 ---------- */
   let zoneSlot = null;
+  let zoneKind = 'wait'; // 배치도에서 고치는 구역: 'wait' 자습 | 'hall' 복도
+  let zoneSel = null; // { gradeId, roomId } 배치도에서 고른 방
+
+  const groupKeyOf = (s, g, kind) => TT.dGroupKey(s.key, g.id, kind);
+  const saveGroups = (s, g, kind, next) => up((st) => {
+    st.groups = { ...st.groups };
+    if (next) st.groups[groupKeyOf(s, g, kind)] = next.filter((x) => x.length);
+    else delete st.groups[groupKeyOf(s, g, kind)];
+  });
+  /** 방 하나를 다른 구역으로 옮기기 (toId 없으면 혼자 새 구역, toId === null 이면 구역에서 빼기) */
+  function moveRoom(groups, id, toId) {
+    const next = groups.map((grp) => grp.filter((x) => x !== id));
+    if (toId === null) return next.filter((x) => x.length);
+    if (toId === undefined) { next.push([id]); return next.filter((x) => x.length); }
+    const k = next.findIndex((grp) => grp.includes(toId));
+    if (k < 0) next.push([toId, id]); else next[k].push(id);
+    return next.filter((x) => x.length);
+  }
+
   function groupEditor(ds, s, g, kind) {
     const sl = s.byGrade.get(g.id);
     const { groups, manual, rooms } = TT.dGroups(ds, s.key, g, sl, kind);
-    const { links } = TT.dPlacement(g.project);
-    const gkey = TT.dGroupKey(s.key, g.id, kind);
-    const save = (next) => up((st) => { st.groups = { ...st.groups }; if (next) st.groups[gkey] = next; else delete st.groups[gkey]; });
+    const links = TT.dLinks(ds, g);
+    const save = (next) => saveGroups(s, g, kind, next);
     if (!rooms.length) return null;
     const count = new Map(sl.rooms.map((x) => [x.room.id, x.students.length]));
-    // 경계 바꾸기: i번째 방과 i+1번째 방 사이
-    const flatGroups = groups.length ? groups : [];
     const inGroup = new Map();
-    flatGroups.forEach((grp, gi) => grp.forEach((id) => inGroup.set(id, gi)));
+    groups.forEach((grp, gi) => grp.forEach((id) => inGroup.set(id, gi)));
+    const pos = new Map(rooms.map((r, i) => [r.id, i]));
+    // i번째 방과 i+1번째 방 사이: 같은 구역이면 나누기(앞쪽 방들 / 뒤쪽 방들), 다르면 두 구역 합치기
     const toggleBoundary = (i) => {
       const a = rooms[i].id, b = rooms[i + 1].id;
+      const ga = inGroup.get(a), gb = inGroup.get(b);
       let next;
-      if (inGroup.get(a) === inGroup.get(b)) { // 나누기
-        next = flatGroups.map((grp) => {
-          const k = grp.indexOf(a);
-          return k >= 0 && grp[k + 1] === b ? [grp.slice(0, k + 1), grp.slice(k + 1)] : [grp];
-        }).flat();
-      } else { // 합치기
-        next = [];
-        for (const grp of flatGroups) {
-          if (next.length && next[next.length - 1].includes(a) && grp.includes(b)) next[next.length - 1] = [...next[next.length - 1], ...grp];
-          else next.push([...grp]);
-        }
+      if (ga === gb) {
+        next = groups.flatMap((grp, gi) => (gi === ga ? [grp.filter((id) => pos.get(id) <= i), grp.filter((id) => pos.get(id) > i)] : [grp]));
+      } else {
+        next = groups.map((grp, gi) => (gi === ga ? [...grp, ...groups[gb]] : gi === gb ? [] : grp));
       }
       save(next);
     };
     const parts = [];
     rooms.forEach((r, i) => {
       const gi = inGroup.get(r.id);
-      parts.push(h('span.zone-room' + (gi == null ? '.none' : '.g' + (gi % 6)), { title: `${r.name} ${count.get(r.id)}명` },
-        h('strong', r.name), h('small', `${count.get(r.id)}명` + (links.get(r.id) ? ' · ' + links.get(r.id).floor.name : ''))));
-      if (i < rooms.length - 1 && gi != null) {
+      const where = links.get(r.id) ? ' · ' + links.get(r.id).floor.name : '';
+      parts.push(gi == null
+        ? h('button.zone-room.none', { title: `${r.name} — 눌러서 복도 감독 구역에 넣기`, onclick: () => save(moveRoom(groups, r.id)) }, h('strong', r.name), h('small', `복도 없음${where}`))
+        : h('span.zone-room.g' + (gi % 6), { title: `${r.name} ${count.get(r.id)}명` }, h('strong', r.name), h('small', `${count.get(r.id)}명${where}`)));
+      if (i < rooms.length - 1 && gi != null && inGroup.get(rooms[i + 1].id) != null) {
         const same = inGroup.get(rooms[i + 1].id) === gi;
-        parts.push(h('button.zone-cut' + (same ? '' : '.cut'), { title: same ? '여기서 나누기' : '앞 구역과 합치기', onclick: () => toggleBoundary(i) }, same ? '·' : '｜'));
+        parts.push(h('button.zone-cut' + (same ? '' : '.cut'), { title: same ? '여기서 나누기' : '두 구역 합치기', onclick: () => toggleBoundary(i) }, same ? '·' : '｜'));
       }
     });
     const label = kind === 'wait' ? '자습 감독' : '복도 감독';
@@ -260,11 +274,147 @@
         manual ? h('span.badge.warn', '직접 지정') : h('span.muted', ' 자동'),
         h('span.btn-row',
           kind === 'hall' && groups.length ? h('button.btn.ghost', { onclick: () => save([]) }, '복도 감독 없음') : null,
-          kind === 'hall' && !groups.length ? h('button.btn.ghost', { onclick: () => save(rooms.map((r) => [r.id])) }, '복도 감독 넣기') : null,
+          kind === 'hall' && !groups.length ? h('button.btn.ghost', { onclick: () => save(ds.settings.hallSize > 0 ? null : [rooms.map((r) => r.id)]) }, '복도 감독 넣기') : null,
           kind === 'wait' ? h('button.btn.ghost', { onclick: () => save([rooms.map((r) => r.id)]) }, '모두 1명') : null,
-          kind === 'wait' ? h('button.btn.ghost', { onclick: () => save(rooms.map((r) => [r.id])) }, '방마다 1명') : null,
+          h('button.btn.ghost', { onclick: () => save(rooms.map((r) => [r.id])) }, '방마다 1명'),
           manual ? h('button.btn.ghost', { onclick: () => save(null) }, '자동으로') : null)),
       h('div.zone-rooms', parts));
+  }
+
+  /* ---------- 교실 배치도 (감독 배치용) ---------- */
+  async function importPlan(file) {
+    try {
+      const floors = TT.parseHwpx(new Uint8Array(await file.arrayBuffer()));
+      up((s) => { s.floorPlan = { fileName: file.name, floors }; s.planLinks = {}; });
+      TT.toast(`교실 배치도를 불러왔습니다 (${floors.length}개 층).`, 'ok');
+    } catch (e) { TT.toast(e.message, 'err'); }
+  }
+
+  /** 배치도 카드: 올리기·바꾸기, 학년별 연결 확인과 직접 연결 */
+  function planCard(ds) {
+    const { plan, from } = TT.dPlan(ds);
+    const zone = dropzone(plan ? '다른 배치도로 바꾸기 (.hwpx)' : '교실 배치도(한글 .hwpx)를 끌어다 놓거나 클릭하세요',
+      '층마다 표로 그린 배치도. 칸 글자(예: 2-3, 지성관)로 고사실과 자동 연결합니다.', '.hwpx', false, (f) => importPlan(f[0]));
+    if (!plan) return h('div.card', h('h3', '교실 배치도'), h('p.muted', '배치도를 올리면 교실 구조를 보면서 자습·복도 구역을 정하고 감독을 바꿀 수 있습니다. 같은 층·이웃한 방끼리 자동으로 묶습니다.'), zone);
+    const cells = TT.planCells({ floorPlan: plan });
+    const rows = ds.grades.map((g) => {
+      const links = TT.dLinks(ds, g);
+      const used = new Set(TT.dSlots(ds).flatMap((s) => (s.byGrade.get(g.id)?.rooms || []).filter((x) => x.kind !== 'empty').map((x) => x.room.id)));
+      const rooms = g.project.rooms.filter((r) => used.has(r.id));
+      const miss = rooms.filter((r) => !links.has(r.id));
+      const setLink = (rid, key) => up((s) => {
+        s.planLinks = { ...s.planLinks };
+        const cur = { ...(s.planLinks[g.id] || (from === g ? g.project.planLinks : null) || {}) };
+        if (key) cur[rid] = key; else delete cur[rid];
+        s.planLinks[g.id] = cur;
+      });
+      return h('details.plan-grade', { open: miss.length ? true : null },
+        h('summary', `${g.grade}학년: 시험에 쓰는 방 ${rooms.length}개 중 ${rooms.length - miss.length}개 연결`, miss.length ? h('span.badge.warn', `연결 안 됨 ${miss.length}`) : h('span.badge.ok', '모두 연결')),
+        h('div.plan-links', rooms.map((r) => {
+          const l = links.get(r.id);
+          return h('label.plan-link' + (l ? '' : '.miss'), h('span', r.name),
+            h('select', { onchange: (e) => setLink(r.id, e.target.value) },
+              h('option', { value: '', selected: !l || !l.manual }, l && !l.manual ? `자동: ${l.floor.name} ${l.cell.text.replace(/\n/g, ' ')}` : '자동 (못 찾음)'),
+              h('option', { value: '-' }, '배치도에 없음'),
+              cells.map((c) => h('option', { value: c.key, selected: l?.manual && l.cell.key === c.key }, `${c.floor} · ${c.text}`))));
+        })));
+    });
+    return h('div.card',
+      h('div.card-head', h('div', h('h3', '교실 배치도'), h('p.muted', from ? `${from.grade}학년 담당이 올린 배치도(${plan.fileName || ''})를 씁니다. 다른 파일을 올리면 그 배치도로 바뀝니다.` : `${plan.fileName} · ${plan.floors.length}개 층`)),
+        ds.floorPlan ? h('button.btn.ghost.danger', { onclick: () => confirm('올린 배치도를 지울까요?') && up((s) => { s.floorPlan = null; s.planLinks = {}; }) }, '배치도 지우기') : null),
+      zone, ...rows);
+  }
+
+  /** 학년이 여럿일 때 방 이름 앞에 학년 (이름에 이미 '1-3'처럼 학년이 있으면 생략) */
+  const roomTitle = (g, room, multi) => (multi && !String(room.name).startsWith(`${g.grade}-`) ? `${g.grade}학년 ${room.name}` : room.name);
+  const ZONE_NO = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+  const zno = (i) => ZONE_NO[i] || `(${i + 1})`;
+
+  /** 한 교시 모든 학년의 방을 배치도에 (mark(g, x, cellKey) → 칸 표시) */
+  function slotPlanMap(ds, s, markRoom) {
+    const { plan } = TT.dPlan(ds);
+    const byCell = new Map();
+    const used = new Set();
+    for (const g of ds.grades) {
+      const sl = s.byGrade.get(g.id);
+      if (!sl) continue;
+      const links = TT.dLinks(ds, g);
+      for (const x of sl.rooms) {
+        const l = links.get(x.room.id);
+        if (!l) continue;
+        if (x.kind !== 'empty' || !byCell.has(l.cell.key)) byCell.set(l.cell.key, { g, x });
+        used.add(l.floor.id);
+      }
+    }
+    const floors = plan.floors.filter((f) => used.has(f.id));
+    return TT.floorMap({ floors: floors.length ? floors : plan.floors, mark: (key) => (byCell.has(key) ? markRoom(byCell.get(key).g, byCell.get(key).x) : null) });
+  }
+
+  /** 3단계 배치도: 구역 색칠, 방을 눌러 구역 옮기기 */
+  function zoneMap(ds, s) {
+    const info = new Map(); // 학년id → { groups, inGroup }
+    for (const g of ds.grades) {
+      const sl = s.byGrade.get(g.id);
+      if (!sl) continue;
+      const { groups } = TT.dGroups(ds, s.key, g, sl, zoneKind);
+      const inGroup = new Map();
+      groups.forEach((grp, gi) => grp.forEach((id) => inGroup.set(id, gi)));
+      info.set(g.id, { groups, inGroup });
+    }
+    const target = zoneKind === 'wait' ? 'wait' : 'exam';
+    if (zoneSel && !ds.grades.some((g) => g.id === zoneSel.gradeId && s.byGrade.get(g.id)?.rooms.some((x) => x.room.id === zoneSel.roomId && x.kind === target))) zoneSel = null;
+    const click = (g, x) => {
+      if (x.kind !== target) return;
+      if (!zoneSel || zoneSel.gradeId !== g.id) { zoneSel = { gradeId: g.id, roomId: x.room.id }; TT.render(); return; }
+      if (zoneSel.roomId === x.room.id) { zoneSel = null; TT.render(); return; }
+      const { groups } = info.get(g.id);
+      const selIn = info.get(g.id).inGroup.has(zoneSel.roomId);
+      saveGroups(s, g, zoneKind, selIn ? moveRoom(groups, x.room.id, zoneSel.roomId) : moveRoom(moveRoom(groups, zoneSel.roomId), x.room.id, zoneSel.roomId));
+    };
+    const multi = ds.grades.filter((g) => s.byGrade.has(g.id)).length > 1;
+    const mark = (g, x) => {
+      const n = x.students.length;
+      const gl = multi && !String(x.room.name).startsWith(`${g.grade}-`) ? `${g.grade}학년 ` : '';
+      const kindText = { exam: '시험', wait: '자습', conv: '편의반', empty: '비어 있음' }[x.kind];
+      if (x.kind !== target) {
+        return { cls: 'k-' + x.kind + ' fm-dim', name: x.room.name, lines: [gl + kindText + (n ? ` ${n}명` : '')], title: `${g.grade}학년 ${x.room.name} · ${kindText}` };
+      }
+      const { inGroup, groups } = info.get(g.id);
+      const gi = inGroup.get(x.room.id);
+      const sel = zoneSel && zoneSel.gradeId === g.id;
+      const mate = sel && gi != null && inGroup.get(zoneSel.roomId) === gi;
+      return {
+        cls: 'fm-pick ' + (gi == null ? 'z-none' : 'z-g' + ((gi + (g.grade * 2)) % 6)) + (sel && zoneSel.roomId === x.room.id ? ' fm-sel' : mate ? ' fm-mate' : ''),
+        name: x.room.name,
+        lines: [gl + kindText + ` ${n}명`, gi == null ? '복도 감독 없음' : `${zoneKind === 'wait' ? '자습' : '복도'} ${zno(gi)} (${groups[gi].length}실)`],
+        title: `${g.grade}학년 ${x.room.name} — 눌러서 고르고, 다른 방을 누르면 그 방을 이 구역으로 옮깁니다`,
+        onclick: () => click(g, x),
+      };
+    };
+    let selBar = h('p.muted', zoneKind === 'wait'
+      ? '자습실을 하나 누른 뒤, 같은 감독에게 맡길 다른 자습실을 누르세요. 같은 번호·같은 색 방은 자습 감독 1명이 봅니다.'
+      : '시험실을 하나 누른 뒤, 같은 복도 감독에게 맡길 다른 시험실을 누르세요. 같은 번호·같은 색 방은 복도 감독 1명이 봅니다.');
+    if (zoneSel) {
+      const g = gradeOf(ds, zoneSel.gradeId);
+      const { groups, inGroup } = info.get(g.id);
+      const room = g.project.rooms.find((r) => r.id === zoneSel.roomId);
+      const gi = inGroup.get(room.id);
+      selBar = h('div.zone-sel',
+        h('span', h('strong', `${g.grade}학년 ${room.name}`), gi == null ? ' — 복도 감독 없음' : ` — ${zoneKind === 'wait' ? '자습' : '복도'} ${zno(gi)}: ${groups[gi].map((id) => g.project.rooms.find((r) => r.id === id).name).join(', ')}`),
+        h('span.muted', ' · 다른 방을 누르면 이 구역으로 옮깁니다'),
+        h('span.btn-row',
+          gi != null && groups[gi].length > 1 ? h('button.btn.ghost', { onclick: () => saveGroups(s, g, zoneKind, moveRoom(groups, room.id)) }, '이 방만 따로 (감독 1명 더)') : null,
+          zoneKind === 'hall' && gi != null ? h('button.btn.ghost', { onclick: () => saveGroups(s, g, zoneKind, moveRoom(groups, room.id, null)) }, '복도 감독에서 빼기') : null,
+          zoneKind === 'hall' && gi == null ? h('button.btn.ghost', { onclick: () => saveGroups(s, g, zoneKind, moveRoom(groups, room.id)) }, '복도 감독 넣기') : null,
+          h('button.btn.ghost', { onclick: () => { zoneSel = null; TT.render(); } }, '고르기 취소')));
+    }
+    return h('div.card',
+      h('div.card-head', h('h3', '배치도에서 구역 정하기'),
+        h('div.chips',
+          h('button.chip' + (zoneKind === 'wait' ? '.on' : ''), { onclick: () => { zoneKind = 'wait'; zoneSel = null; TT.render(); } }, '자습 감독 구역'),
+          h('button.chip' + (zoneKind === 'hall' ? '.on' : ''), { onclick: () => { zoneKind = 'hall'; zoneSel = null; TT.render(); } }, '복도 감독 구역'))),
+      selBar,
+      slotPlanMap(ds, s, mark));
   }
 
   function renderZones(ds) {
@@ -279,7 +429,7 @@
         h('label.rule', h('span', '자습 감독 1명이'), h('input.cap-input', { type: 'number', min: 1, value: ds.settings.waitMax, onchange: (e) => set('waitMax', Math.max(1, +e.target.value || 1)) }), h('span', '개 방까지 (이웃한 방)')),
         h('label.rule', h('span', '복도 감독 1명이 시험실'), h('input.cap-input', { type: 'number', min: 0, value: ds.settings.hallSize, onchange: (e) => set('hallSize', Math.max(0, +e.target.value || 0)) }), h('span', '개까지 (0 = 없음)')),
         h('label.rule', h('span', '입실 시간: 시험'), h('input.cap-input', { type: 'number', min: 0, value: ds.settings.entryMin, onchange: (e) => set('entryMin', Math.max(0, +e.target.value || 0)) }), h('span', '분 전'))),
-      h('p.muted', '고사실 목록 순서대로 이웃한 방을 묶고, 학년 담당이 교실 배치도를 불러왔다면 다른 층의 방끼리는 묶지 않습니다. 교시마다 아래에서 방 사이의 ｜·를 눌러 나누거나 합칠 수 있습니다.'));
+      h('p.muted', '교실 배치도가 있으면 배치도의 위치 순서(같은 층, 왼쪽→오른쪽)로 이웃한 방을 묶고, 다른 층의 방끼리는 묶지 않습니다. 배치도가 없으면 고사실 목록 순서로 묶습니다. 교시마다 배치도에서 방을 눌러 옮기거나, 아래 목록에서 방 사이의 ｜·를 눌러 나누거나 합칠 수 있습니다.'));
     const tabs = h('div.slot-tabs', slots.map((x) => h('button.slot-tab' + (x.key === zoneSlot ? '.on' : ''), { onclick: () => { zoneSlot = x.key; TT.render(); } },
       h('span.st-title', `${x.dayLabel} ${x.period}`),
       h('span.st-sub', ds.grades.filter((g) => x.byGrade.has(g.id)).map((g) => `${g.grade}학년`).join(', ')))));
@@ -291,7 +441,7 @@
         groupEditor(ds, s, g, 'wait') || h('p.muted', '이 교시에는 자습실이 없습니다.'),
         groupEditor(ds, s, g, 'hall') || h('p.muted', '이 교시에는 시험실이 없어 복도 감독이 없습니다.'));
     });
-    return h('div.stack', settings, tabs, ...cards);
+    return h('div.stack', settings, planCard(ds), tabs, TT.dPlan(ds).plan ? zoneMap(ds, s) : null, ...cards);
   }
 
   /* ---------- 4. 감독 배치 ---------- */
@@ -401,6 +551,44 @@
     });
   }
 
+  /** 배치도로 보기: 한 교시의 모든 방에 감독 이름. 방을 누르면 그 방 감독을 바꿈 */
+  let viewSlot = null;
+  function mapView(ds, c, s) {
+    const name = tName(ds);
+    const issueKeys = new Set(c.issues.map((i) => i.key));
+    const multi = ds.grades.filter((g) => s.byGrade.has(g.id)).length > 1;
+    const hallNo = new Map(); // 복도 감독key → 번호
+    const waitNo = new Map();
+    for (const d of c.duties.filter((x) => x.slotKey === s.key)) {
+      const m = d.type === 'hall' ? hallNo : d.type === 'wait' ? waitNo : null;
+      if (m) m.set(d.key, [...m.keys()].filter((k) => k.includes('|' + d.gradeId + '|')).length);
+    }
+    const mark = (g, x) => {
+      const list = c.duties.filter((d) => d.slotKey === s.key && d.gradeId === g.id && d.rooms.includes(x.room.id));
+      const nm = (d) => (c.assign.get(d.key)?.tid ? name(c.assign.get(d.key).tid) : '미배정');
+      const label = (d) => (d.type === 'hall' ? `복도${zno(hallNo.get(d.key))}` : d.type === 'wait' ? `자습${zno(waitNo.get(d.key))}` : TT.DUTY_TYPES[d.type]);
+      const order = { main: 0, sub: 1, wait: 2, hall: 3 };
+      list.sort((a, b) => order[a.type] - order[b.type]);
+      const hit = findName && list.some((d) => nm(d).includes(findName));
+      const bad = list.some((d) => issueKeys.has(d.key));
+      const kindText = { exam: '시험', wait: '자습', conv: '편의반', empty: '비어 있음' }[x.kind];
+      const open = () => {
+        if (list.length === 1) return pickTeacher(ds, c, list[0]);
+        let close = null;
+        const body = h('div.stack', list.map((d) => h('button.btn', { onclick: () => { close(); pickTeacher(ds, c, d); } }, `${label(d)} 감독 — ${nm(d)}${d.rooms.length > 1 ? ` (${d.label})` : ''}`)));
+        close = TT.modal(`${g.grade}학년 ${x.room.name} 감독`, body);
+      };
+      return {
+        cls: 'k-' + x.kind + (list.length ? ' fm-pick' : '') + (hit ? ' fm-hit' : '') + (bad ? ' fm-over' : ''),
+        name: roomTitle(g, x.room, multi),
+        lines: list.length ? list.map((d) => `${label(d)} ${nm(d)}`) : [kindText],
+        title: list.map((d) => `${label(d)} 감독 ${nm(d)} · ${d.label}`).join('\n') || kindText,
+        onclick: list.length ? open : null,
+      };
+    };
+    return slotPlanMap(ds, s, mark);
+  }
+
   /** 교사별 시수표: 교사 × 교시, 빈칸을 누르면 감독 불가 교시로 표시 */
   function hoursTable(ds, c) {
     const toggleOff = (tid, sk) => up((s) => { s.off = { ...s.off }; const m = { ...(s.off[tid] || {}) }; if (m[sk]) delete m[sk]; else m[sk] = true; s.off[tid] = m; });
@@ -461,7 +649,8 @@
     const tabs = h('div.rule-row',
       h('div.chips.sheet-tabs',
         h('button.chip' + (view === 'sheet' ? '.on' : ''), { onclick: () => { view = 'sheet'; TT.render(); } }, '날짜별 감독표'),
-        h('button.chip' + (view === 'hours' ? '.on' : ''), { onclick: () => { view = 'hours'; TT.render(); } }, '교사별 시수표')),
+        h('button.chip' + (view === 'hours' ? '.on' : ''), { onclick: () => { view = 'hours'; TT.render(); } }, '교사별 시수표'),
+        TT.dPlan(ds).plan ? h('button.chip' + (view === 'map' ? '.on' : ''), { onclick: () => { view = 'map'; TT.render(); } }, '배치도로 보기') : null),
       h('input#find-name', { placeholder: '이름으로 찾기', value: findName, oninput: (e) => { findName = e.target.value.trim(); TT.render(); } }));
     let body;
     if (view === 'sheet') {
@@ -469,6 +658,14 @@
         h('div.chips', days.map((d) => h('button.chip' + (d === viewDay ? '.on' : ''), { onclick: () => { viewDay = d; TT.render(); } }, c.slots.find((s) => s.dayKey === d).dayLabel))),
         h('p.muted', '감독 칸을 누르면 바꿀 수 있습니다. 진한 테두리는 직접 지정, 빨간 칸은 확인이 필요한 칸입니다.'),
         sheetDay(ds, c, viewDay));
+    } else if (view === 'map' && TT.dPlan(ds).plan) {
+      if (!c.slots.some((x) => x.key === viewSlot)) viewSlot = c.slots[0].key;
+      body = h('div.card',
+        h('div.slot-tabs', c.slots.map((x) => h('button.slot-tab' + (x.key === viewSlot ? '.on' : ''), { onclick: () => { viewSlot = x.key; TT.render(); } },
+          h('span.st-title', `${x.dayLabel} ${x.period}`),
+          h('span.st-sub', ds.grades.filter((g) => x.byGrade.has(g.id)).map((g) => `${g.grade}학년`).join(', '))))),
+        h('p.muted', '방을 누르면 그 방의 감독을 바꿀 수 있습니다. 같은 번호의 자습·복도는 감독 1명이 함께 봅니다. 이름으로 찾으면 노란색, 확인이 필요한 방은 빨간 테두리입니다.'),
+        mapView(ds, c, c.slots.find((x) => x.key === viewSlot)));
     } else {
       body = h('div.card', h('p.muted', '정·부·자(습)·복(도). 감독 칸을 누르면 바꾸고, 빈칸을 누르면 그 교시를 감독 불가(×)로 표시합니다 (자동 배치를 다시 하면 반영).'), hoursTable(ds, c));
     }

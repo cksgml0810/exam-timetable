@@ -31,6 +31,8 @@
     manual: {}, // 감독key → 교사id : 직접 지정
     settings: { waitMax: 3, hallSize: 5, entryMin: 20 },
     seed: 1,
+    floorPlan: null, // { fileName, floors } : 평가 총괄이 올린 교실 배치도 (없으면 학년 담당이 올린 것)
+    planLinks: {}, // 학년id → { 고사실id: 배치도 칸 key | '-' } : 직접 연결
   });
 
   TT.dMigrate = (s) => {
@@ -132,36 +134,75 @@
     return out;
   }
 
-  /** 자동 구역: 고사실 목록 순서대로, 층이 바뀌면 끊고, 최대 m개씩 */
-  function autoGroups(rooms, m, floorOf) {
+  /** 자동 구역: 순서대로, 이웃이 아니면(다른 층·다른 줄) 끊고, 최대 m개씩 */
+  function autoGroups(rooms, m, near) {
     const runs = [];
-    for (const r of rooms) {
-      const f = floorOf(r.id);
-      if (!runs.length || runs[runs.length - 1].f !== f) runs.push({ f, list: [] });
-      runs[runs.length - 1].list.push(r.id);
-    }
-    return runs.flatMap((run) => chunk(run.list, m));
+    rooms.forEach((r, i) => {
+      if (!i || !near(rooms[i - 1].id, r.id)) runs.push([]);
+      runs[runs.length - 1].push(r.id);
+    });
+    return runs.flatMap((run) => chunk(run, m));
   }
 
   TT.dGroupKey = (slotKey, gradeId, kind) => `${slotKey}|${gradeId}|${kind}`;
 
-  /** 자습·복도 구역: 직접 정한 묶음이 지금 방들과 꼭 맞으면 그대로, 아니면 자동 */
-  TT.dGroups = (ds, slotKey, g, sl, kind) => {
-    const { links } = TT.dPlacement(g.project);
+  /* ---------- 교실 배치도 ---------- */
+  /** 쓸 배치도: 평가 총괄이 올린 것, 없으면 처음 학년 중 배치도를 올린 학년의 것 */
+  TT.dPlan = (ds) => {
+    if (ds.floorPlan?.floors?.length) return { plan: ds.floorPlan, from: null };
+    const g = ds.grades.find((x) => x.project.floorPlan?.floors?.length);
+    return g ? { plan: g.project.floorPlan, from: g } : { plan: null, from: null };
+  };
+  const linkCache = new WeakMap();
+  /** 학년 고사실id → { floor, cell, manual } (배치도와 연결된 방만) */
+  TT.dLinks = (ds, g) => {
+    const { plan, from } = TT.dPlan(ds);
+    if (!plan) return new Map();
+    const manual = ds.planLinks[g.id] || (from === g ? g.project.planLinks : null) || {};
+    const sig = JSON.stringify(manual);
+    const hit = linkCache.get(g.project);
+    if (hit && hit.plan === plan && hit.sig === sig) return hit.links;
+    const links = TT.planLinks({ floorPlan: plan, rooms: g.project.rooms, meta: g.project.meta, planLinks: manual });
+    linkCache.set(g.project, { plan, sig, links });
+    return links;
+  };
+  /** 배치도 위치 순서 (층 → 위→아래 → 왼→오른쪽). 연결 안 된 방은 뒤로 */
+  function planOrder(ds, g) {
+    const { plan } = TT.dPlan(ds);
+    const links = TT.dLinks(ds, g);
+    const fi = new Map((plan?.floors || []).map((f, i) => [f.id, i]));
     const order = new Map(g.project.rooms.map((r, i) => [r.id, i]));
+    return (a, b) => {
+      const la = links.get(a.id), lb = links.get(b.id);
+      if (la && lb) return fi.get(la.floor.id) - fi.get(lb.floor.id) || la.cell.r - lb.cell.r || la.cell.c - lb.cell.c;
+      if (la || lb) return la ? -1 : 1;
+      return order.get(a.id) - order.get(b.id);
+    };
+  }
+
+  /** 자습·복도 구역: 직접 정한 묶음이 지금 방들과 맞으면 그대로, 아니면 자동
+   *  (자습실은 모든 방이 들어 있어야 함, 복도는 일부 방만 넣어도 됨 = 나머지는 복도 감독 없음) */
+  TT.dGroups = (ds, slotKey, g, sl, kind) => {
+    const links = TT.dLinks(ds, g);
     const rooms = sl.rooms.filter((x) => (kind === 'wait' ? x.kind === 'wait' : x.kind === 'exam')).map((x) => x.room)
-      .sort((a, b) => order.get(a.id) - order.get(b.id));
+      .sort(planOrder(ds, g));
     const ids = new Set(rooms.map((r) => r.id));
     const saved = ds.groups[TT.dGroupKey(slotKey, g.id, kind)];
     if (saved) {
       const flat = saved.flat();
-      const ok = flat.length === ids.size && flat.every((id) => ids.has(id)) && new Set(flat).size === flat.length;
+      const known = flat.every((id) => ids.has(id)) && new Set(flat).size === flat.length;
+      const ok = known && (kind === 'hall' || flat.length === ids.size);
       if (ok) return { groups: saved.filter((x) => x.length), manual: true, rooms };
     }
     const m = kind === 'wait' ? ds.settings.waitMax : ds.settings.hallSize;
     if (kind === 'hall' && !(m > 0)) return { groups: [], manual: false, rooms };
-    const floorOf = (id) => links.get(id)?.floor.id || '';
-    return { groups: autoGroups(rooms, m, floorOf), manual: false, rooms };
+    // 이웃: 배치도에서 같은 층이고 같은 줄(세로 위치가 겹침). 배치도에 없는 방끼리는 목록 순서대로 이웃
+    const near = (a, b) => {
+      const la = links.get(a), lb = links.get(b);
+      if (!la || !lb) return !la && !lb;
+      return la.floor.id === lb.floor.id && la.cell.r < lb.cell.r + lb.cell.rs && lb.cell.r < la.cell.r + la.cell.rs;
+    };
+    return { groups: autoGroups(rooms, m, near), manual: false, rooms };
   };
 
   /** 모든 감독 자리 */
