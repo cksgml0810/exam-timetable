@@ -483,3 +483,9 @@ label.field { display: inline-grid; }
 .fm-room[class*="z-"] .fm-line:last-child { font-weight: 700; }
 .fm-room.fm-mate { outline: 2px dashed var(--accent); outline-offset: 1px; }
 .fm-room.fm-hit { background: #fde047 !important; }
+.grade-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 0 14px 6px; }
+.grade-switch button { position: relative; border: 1px solid var(--line); background: var(--surface); padding: 6px 2px; border-radius: 8px; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--text-2); cursor: pointer; }
+.grade-switch button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.grade-switch .gs-dot { position: absolute; top: 4px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.local-grades { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; background: var(--accent-soft); border-radius: 10px; font-size: 13px; }
+.local-grades .btn { margin-left: auto; }

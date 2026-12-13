@@ -159,41 +159,74 @@
     }));
   };
 
-  /* ---------- 저장소 ---------- */
+  /* ---------- 저장소: 학년마다 따로 (tt.project.v1.g1 / g2 / g3) ---------- */
+  TT.GRADES = ['1', '2', '3'];
+  const keyOf = (g) => `${STORAGE_KEY}.g${g}`;
+  const ls = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { localStorage.setItem(k, v); },
+    del(k) { try { localStorage.removeItem(k); } catch (e) { /* 무시 */ } },
+  };
+  const fresh = (g) => { const st = TT.defaultState(); st.meta.grade = g; return st; };
+  const readGrade = (g) => {
+    try { const raw = ls.get(keyOf(g)); return raw ? TT.migrate(JSON.parse(raw)) : null; } catch (e) { return null; }
+  };
   const listeners = new Set();
   const store = {
+    grade: '1',
     state: TT.defaultState(),
     savedAt: null,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    notify() { listeners.forEach((fn) => fn(store.state)); },
     /** mutator(state)로 상태를 바꾸고 저장 + 다시 그리기 */
     update(mutator) {
       mutator(store.state);
       store.persist();
-      listeners.forEach((fn) => fn(store.state));
+      store.notify();
     },
     persist() {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(store.state));
+        ls.set(keyOf(store.grade), JSON.stringify(store.state));
         store.savedAt = new Date();
       } catch (e) {
         console.warn('자동 저장 실패', e);
       }
     },
+    /** 다른 학년 작업 읽기 (없으면 null) */
+    peek(g) { return g === store.grade ? store.state : readGrade(g); },
     load() {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) store.state = TT.migrate(JSON.parse(raw));
-      } catch (e) {
-        console.warn('저장된 작업을 불러오지 못했습니다', e);
+      // 예전(학년 구분 없던) 작업은 그 학년 칸으로 옮김
+      const legacy = ls.get(STORAGE_KEY);
+      if (legacy) {
+        try {
+          const st = JSON.parse(legacy);
+          const g = TT.GRADES.includes(String(st.meta?.grade)) ? String(st.meta.grade) : '1';
+          if (!ls.get(keyOf(g))) { ls.set(keyOf(g), legacy); ls.set('tt.grade', g); }
+          ls.del(STORAGE_KEY);
+        } catch (e) { console.warn(e); }
       }
+      const g = ls.get('tt.grade');
+      store.grade = TT.GRADES.includes(g) ? g : '1';
+      store.state = readGrade(store.grade) || fresh(store.grade);
+      store.state.meta.grade = store.state.meta.grade || store.grade;
       return store.state;
+    },
+    /** 학년 바꾸기: 지금 학년 저장 → 그 학년 작업 불러오기 */
+    switchGrade(g) {
+      if (g === store.grade) return;
+      store.persist();
+      store.grade = g;
+      try { ls.set('tt.grade', g); } catch (e) { /* 무시 */ }
+      store.state = readGrade(g) || fresh(g);
+      store.notify();
     },
     replace(next) {
       store.state = TT.migrate(next);
+      store.state.meta.grade = store.grade;
       store.persist();
-      listeners.forEach((fn) => fn(store.state));
+      store.notify();
     },
-    reset() { store.replace(TT.defaultState()); },
+    reset() { store.replace(fresh(store.grade)); },
     toJSON() { return JSON.stringify(store.state, null, 1); },
   };
   TT.store = store;

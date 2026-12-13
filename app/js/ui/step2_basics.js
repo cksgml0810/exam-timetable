@@ -21,7 +21,7 @@
       h('div.form-row',
         field('학년도', m.year, (v) => up((s) => (s.meta.year = v)), { id: 'f-year', style: { width: '90px' } }),
         field('학기', m.semester, (v) => up((s) => (s.meta.semester = v)), { id: 'f-sem', style: { width: '60px' } }),
-        field('학년', m.grade, (v) => up((s) => (s.meta.grade = v)), { id: 'f-grade', style: { width: '60px' } }),
+        h('label.field', h('span', '학년'), h('input', { value: m.grade, disabled: true, title: '학년은 왼쪽 위 학년 단추로 바꿉니다', style: { width: '60px' } })),
         field('고사명', m.examName, (v) => up((s) => (s.meta.examName = v)), { id: 'f-exam', style: { width: '200px' } })));
 
     const periodsCard = h('div.card',

@@ -26,11 +26,23 @@
       h('button' + (mode() === 'director' ? '.on' : ''), { onclick: () => TT.setMode('director'), title: '평가 총괄: 감독 배치' }, '감독 배치'));
   }
 
+  /** 학년 배치: 학년마다 따로 저장되는 작업 칸 */
+  function gradeSwitch() {
+    return h('div.grade-switch', TT.GRADES.map((g) => {
+      const st = TT.store.peek(g);
+      return h('button' + (TT.store.grade === g ? '.on' : ''), {
+        title: st?.data ? `${g}학년: ${st.data.fileName}` : `${g}학년: 아직 파일 없음`,
+        onclick: () => { TT._keepScroll = false; TT.store.switchGrade(g); },
+      }, `${g}학년`, st?.data ? h('span.gs-dot') : null);
+    }));
+  }
+
   function sidebar(state, idx) {
     const director = mode() === 'director';
     return h('nav.sidebar',
       h('div.brand', h('div.logo', director ? '감' : '시'), h('div', h('strong', '시험 시간표'), h('small', director ? '감독 배치 · 평가 총괄' : '고사 시간표 · 고사실 배치'))),
       modeSwitch(),
+      director ? null : gradeSwitch(),
       h('ol.steps', modeSteps().map((st) => {
         const status = st.status ? st.status(state, idx) : null;
         const locked = director ? false : st.n > 1 && !state.data;
@@ -51,15 +63,22 @@
     const m = state.meta;
     const title = state.data
       ? `${m.year}학년도 ${m.semester}학기 ${m.grade}학년 ${m.examName}`
-      : '나이스 학생편성현황 파일을 불러오세요';
+      : `${TT.store.grade}학년 — 나이스 학생편성현황 파일을 불러오세요`;
     const fileInput = h('input', {
       type: 'file', accept: '.json', style: { display: 'none' },
       onchange: async (e) => {
         const f = e.target.files[0];
         if (!f) return;
         try {
-          TT.store.replace(JSON.parse(await f.text()));
-          TT.toast('프로젝트를 불러왔습니다.', 'ok');
+          const obj = JSON.parse(await f.text());
+          if (obj.kind === 'director') throw new Error('감독 배치 프로젝트입니다. 왼쪽 위 [감독 배치]에서 여세요.');
+          const fg = String(obj.meta?.grade || '');
+          const moved = TT.GRADES.includes(fg) && fg !== TT.store.grade;
+          const target = moved ? TT.store.peek(fg) : TT.store.state;
+          if (target?.data && !confirm(`${moved ? fg : TT.store.grade}학년 작업을 이 파일(${f.name})로 바꿀까요?`)) return;
+          if (moved) TT.store.switchGrade(fg);
+          TT.store.replace(obj);
+          TT.toast(`${TT.store.grade}학년 프로젝트를 불러왔습니다.`, 'ok');
         } catch (err) {
           TT.toast('프로젝트 파일을 읽을 수 없습니다: ' + err.message, 'err');
         }
@@ -78,7 +97,7 @@
           },
         }, '프로젝트 저장'),
         h('button.btn.ghost.danger', {
-          onclick: () => { if (confirm('모든 작업 내용을 지우고 새로 시작할까요?')) TT.store.reset(); },
+          onclick: () => { if (confirm(`${TT.store.grade}학년 작업 내용을 모두 지우고 새로 시작할까요? (다른 학년은 그대로입니다)`)) TT.store.reset(); },
         }, '새로 시작')));
   }
 

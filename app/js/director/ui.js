@@ -139,28 +139,46 @@
   }
 
   /* ---------- 2. 학년 배치 불러오기 ---------- */
+  /** 학년 배치 하나 넣기 (같은 학년이 있으면 확인 후 바꿈). 넣었으면 true */
+  function addGrade(obj, fileName, ask = true) {
+    if (obj.kind === 'director') throw new Error('감독 배치 프로젝트입니다. 상단 [감독 프로젝트 열기]로 여세요.');
+    if (!obj.data || !obj.rooms) throw new Error('학년 배치 프로젝트(.json)가 아닙니다.');
+    const project = TT.migrate(JSON.parse(JSON.stringify(obj)));
+    let grade = String(project.meta?.grade || '').trim();
+    if (!grade) grade = (prompt(`${fileName}: 몇 학년 파일인가요?`) || '').trim();
+    if (!grade) return false;
+    const ds = dstore.state;
+    const old = ds.grades.find((g) => g.grade === grade);
+    if (old && ask && !confirm(`${grade}학년 배치가 이미 있습니다. ${fileName}(으)로 바꿀까요? (직접 정한 감독은 같은 자리에 그대로 둡니다)`)) return false;
+    up((s) => {
+      const g = { id: old ? old.id : 'g' + grade, grade, fileName, project };
+      if (old) s.grades[s.grades.indexOf(s.grades.find((x) => x.id === old.id))] = g;
+      else s.grades.push(g);
+      s.grades.sort((a, b) => String(a.grade).localeCompare(String(b.grade), 'ko', { numeric: true }));
+    });
+    return true;
+  }
+
   async function importGrades(files) {
     for (const f of files) {
       try {
-        const obj = JSON.parse(await f.text());
-        if (obj.kind === 'director') throw new Error('감독 배치 프로젝트입니다. 상단 [감독 프로젝트 열기]로 여세요.');
-        if (!obj.data || !obj.rooms) throw new Error('학년 배치 프로젝트(.json)가 아닙니다.');
-        const project = TT.migrate(obj);
-        let grade = String(project.meta?.grade || '').trim();
-        if (!grade) grade = (prompt(`${f.name}: 몇 학년 파일인가요?`) || '').trim();
-        if (!grade) continue;
-        const ds = dstore.state;
-        const old = ds.grades.find((g) => g.grade === grade);
-        if (old && !confirm(`${grade}학년 배치가 이미 있습니다. ${f.name}(으)로 바꿀까요? (직접 정한 감독은 같은 자리에 그대로 둡니다)`)) continue;
-        up((s) => {
-          const g = { id: old ? old.id : 'g' + grade, grade, fileName: f.name, project };
-          if (old) s.grades[s.grades.indexOf(s.grades.find((x) => x.id === old.id))] = g;
-          else s.grades.push(g);
-          s.grades.sort((a, b) => String(a.grade).localeCompare(String(b.grade), 'ko', { numeric: true }));
-        });
-        TT.toast(`${grade}학년 배치를 불러왔습니다.`, 'ok');
+        if (addGrade(JSON.parse(await f.text()), f.name)) TT.toast(`${f.name}: 불러왔습니다.`, 'ok');
       } catch (e) { TT.toast(`${f.name}: ${e.message}`, 'err'); }
     }
+  }
+
+  /** 이 컴퓨터(브라우저)의 [학년 배치] 작업을 그대로 가져오기 — 한 사람이 여러 학년을 할 때 */
+  function localGrades() {
+    return TT.GRADES.map((g) => ({ g, st: TT.store.peek(g) })).filter((x) => x.st?.data);
+  }
+  function importLocal() {
+    const list = localGrades();
+    const done = [];
+    for (const { g, st } of list) {
+      if (!Object.values(st.schedule || {}).some((v) => v.length)) continue;
+      try { if (addGrade(st, `이 컴퓨터의 ${g}학년 배치`)) done.push(g); } catch (e) { TT.toast(`${g}학년: ${e.message}`, 'err'); }
+    }
+    TT.toast(done.length ? `${done.join('·')}학년 배치를 가져왔습니다.` : '가져올 학년 배치가 없습니다 (시간표를 짠 학년만 가져옵니다).', done.length ? 'ok' : 'info');
   }
 
   function needOf(duties, slotKey) {
@@ -203,7 +221,10 @@
     return h('div.stack',
       h('div.card',
         h('h3', '학년 배치 불러오기'),
-        dropzone('학년 담당이 저장한 프로젝트(.json)를 끌어다 놓거나 클릭하세요 (여러 개 가능)', '학년 담당: 상단 [프로젝트 저장]으로 만든 파일. 같은 학년을 다시 올리면 새 파일로 바뀝니다.', '.json', true, importGrades),
+        dropzone('학년 담당이 저장한 프로젝트(.json)를 끌어다 놓거나 클릭하세요 (여러 개 가능, 순서 상관없음)', '학년 담당: 상단 [프로젝트 저장]으로 만든 파일. 파일 안의 학년을 읽어 자리를 찾고, 같은 학년을 다시 올리면 새 파일로 바뀝니다.', '.json', true, importGrades),
+        localGrades().length ? h('div.local-grades',
+          h('span', `이 컴퓨터의 [학년 배치]에 ${localGrades().map(({ g, st }) => `${g}학년${Object.values(st.schedule || {}).some((v) => v.length) ? '' : '(시간표 없음)'}`).join(', ')} 작업이 있습니다.`),
+          h('button.btn', { onclick: importLocal, title: '파일로 저장하지 않고 이 컴퓨터의 학년 배치를 바로 가져옵니다. 학년 배치를 고친 뒤에는 다시 누르세요.' }, '이 컴퓨터에서 가져오기')) : null,
         ds.grades.length ? h('div.stack', cards) : h('p.muted', '아직 불러온 학년이 없습니다.')),
       slots.length ? h('div.card',
         h('h3', '교시별 감독 인원'),
