@@ -49,6 +49,7 @@
 | `app/js/director/` | 감독 배치(평가 총괄): `core.js` 계산, `ui.js` 화면, `export.js` 엑셀 |
 | `app/js/export/` | 엑셀 출력(`excel.js`, 시트 추가는 `TT.EXCEL_SHEETS`에 한 줄)과 미리 보기 |
 | `app/css/style.css` | 디자인. 색은 맨 위 `:root` 변수만 바꾸면 됨 |
+| `tools/make_fake_neis.py` | `python3 tools/make_fake_neis.py 1 15 1학년.xlsx` — 연습용 가짜 학생편성현황 (1학년 공통과목 / 3학년 선택과목, 이름은 무작위) |
 | `tools/build_single.py` | `python3 tools/build_single.py` → `dist/시험시간표.html` 한 파일로 묶기 |
 | `tests/run_tests.js` | `node tests/run_tests.js` — `sample/2026_2_2.xlsx`(저장소에 없음)로 검증 |
 | `tests/wait_tests.js` | `node tests/wait_tests.js` — 자습실 배치·자습실 좌석배치도·교차 배치 (가상 데이터) |
