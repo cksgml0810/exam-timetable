@@ -184,6 +184,36 @@
   function localGrades() {
     return TT.GRADES.map((g) => ({ g, st: TT.store.peek(g) })).filter((x) => x.st?.data);
   }
+  /** 불러온 학년 파일과 이 컴퓨터의 [학년 배치]가 다른지 (다르면 바뀐 점 몇 가지) */
+  const sigCache = new WeakMap();
+  const sigOf = (p) => JSON.stringify([p.rooms, p.special, p.convRoom, p.excluded, p.schedule, p.days, p.periods, p.placement, p.splits, p.waitCounts, p.crossMap, p.cross]);
+  /** 불러온 파일(바뀌지 않음)만 기억, 이 컴퓨터의 학년 배치는 매번 새로 */
+  const projSig = (p, cache) => {
+    if (!p) return '';
+    if (!cache) return sigOf(p);
+    if (!sigCache.has(p)) sigCache.set(p, sigOf(p));
+    return sigCache.get(p);
+  };
+  function localDiff(g) {
+    const local = TT.store.peek(g.grade);
+    if (!local?.data || projSig(local) === projSig(g.project, true)) return null;
+    const out = [];
+    const conv = (p) => p.rooms.filter((r) => r.type === 'convenience').map((r) => r.name);
+    const a = conv(g.project), b = conv(local);
+    const add = b.filter((x) => !a.includes(x)), del = a.filter((x) => !b.includes(x));
+    if (add.length) out.push(`편의반 추가: ${add.join(', ')}`);
+    if (del.length) out.push(`편의반 없어짐: ${del.join(', ')}`);
+    const n = (p) => Object.values(p.special || {}).filter(Boolean).length;
+    if (n(g.project) !== n(local)) out.push(`편의반 학생 ${n(g.project)}명 → ${n(local)}명`);
+    if (g.project.rooms.length !== local.rooms.length) out.push(`고사실 ${g.project.rooms.length}개 → ${local.rooms.length}개`);
+    if (JSON.stringify(g.project.schedule) !== JSON.stringify(local.schedule)) out.push('시간표');
+    return out.length ? out : ['고사실·학생 배치'];
+  }
+  function reimportLocal(g) {
+    const st = TT.store.peek(g.grade);
+    if (st && addGrade(st, `이 컴퓨터의 ${g.grade}학년 배치`, false)) TT.toast(`${g.grade}학년 배치를 다시 가져왔습니다.`, 'ok');
+  }
+
   function importLocal() {
     const list = localGrades();
     const done = [];
@@ -216,6 +246,13 @@
         p.fixed ? (p.fixed.sig === TT.fixSig(p) ? h('div.alert.info', `🔒 1~6단계 확정 그대로 (${new Date(p.fixed.at).toLocaleDateString('ko-KR')} 확정)`) : h('div.alert.warn', '확정한 뒤 시간표 등이 바뀌었습니다. 날짜·시간표를 확인하세요.'))
           : p.unfixedAt ? h('div.alert.warn', `학년 담당이 확정을 풀었습니다 (${new Date(p.unfixedAt).toLocaleString('ko-KR')}). 날짜·시간표가 다른 학년과 맞는지 확인하세요.`)
             : h('div.alert', { style: { background: 'var(--surface-2)' } }, '1~6단계 확정 전 파일입니다.'),
+        (() => {
+          const diff = localDiff(g);
+          return diff ? h('div.alert.warn',
+            h('div', h('strong', `이 컴퓨터의 [학년 배치] ${g.grade}학년이 불러온 파일과 다릅니다`), ` (${diff.join(' · ')})`),
+            h('div', '감독 배치는 불러올 때의 파일 내용을 씁니다. 학년 배치를 고친 뒤라면 다시 가져오세요. 학년 담당에게 받은 파일이 최신이면 그대로 두면 됩니다.'),
+            h('button.btn', { style: { marginTop: '6px' }, onclick: () => reimportLocal(g) }, `이 컴퓨터의 ${g.grade}학년 배치로 다시 가져오기`)) : null;
+        })(),
         specialN || convRooms.length ? h('div.muted', `별도 고사실(편의반): ${convRooms.map((r) => r.name).join(', ') || '없음'} · 편의반 학생 ${specialN}명`) : null,
         specialN && !convRooms.length ? h('div.alert.warn', '편의반 학생이 있지만 편의반 고사실이 없습니다. 학년 배치 3단계에서 편의반을 추가해야 별도 고사실 감독이 생깁니다.') : null,
         noDate ? h('div.alert.warn', '시험 날짜가 비어 있는 날이 있습니다. 학년 담당이 2단계에서 날짜를 넣어야 다른 학년과 같은 날로 맞춰집니다 (지금은 "n일차"로 맞춥니다).') : null,
@@ -857,20 +894,33 @@
     if (!rooms.length) return null;
     const norm = (x) => String(x || '').replace(/\s+/g, '');
     const setStaff = (nm, v) => up((st) => { st.rules = { ...st.rules, convStaff: { ...(st.rules.convStaff || {}) } }; if (v) st.rules.convStaff[norm(nm)] = v; else delete st.rules.convStaff[norm(nm)]; });
+    // 방마다 편의반 학생 수 (학년별)
+    const students = new Map();
+    for (const g of ds.grades) {
+      const { idx } = TT.dPlacement(g.project);
+      const conv = TT.convAssign(g.project, idx);
+      for (const r of g.project.rooms.filter((x) => x.type === 'convenience')) {
+        const k = norm(r.name);
+        const c = [...conv.values()].filter((a) => a.roomId === r.id).length;
+        if (!students.has(k)) students.set(k, []);
+        if (c) students.get(k).push(`${g.grade}학년 ${c}명`);
+      }
+    }
     return h('div.conv-rules',
       h('strong', '별도 고사실'),
       rooms.map((nm) => {
         const fx = TT.dConvTeachers(ds, nm);
         const n = TT.dConvStaff(ds, nm);
         const set = ds.rules.convStaff?.[norm(nm)];
+        const who = students.get(norm(nm)) || [];
         return h('div.rule-row',
-          h('span', h('strong', nm), ' — 전담 ', fx.length ? fx.map((t) => t.name).join(', ') : h('span.text-err', '없음 ([1 교사 명단]에서 지정)')),
+          h('span', h('strong', nm), who.length ? h('small.muted', ` (학생 ${who.join(', ')})`) : h('small.text-err', ' (편의반 학생 없음 — 감독 자리 없음)'), ' — 전담 ', fx.length ? fx.map((t) => t.name).join(', ') : h('span.text-err', '없음 ([1 교사 명단]에서 지정)')),
           h('span', '· 한 교시 감독'),
           h('select', { onchange: (e) => setStaff(nm, e.target.value === '' ? null : +e.target.value) },
             h('option', { value: '', selected: !set }, `자동 (전담 수 = ${Math.min(2, Math.max(1, fx.length))}명)`),
             h('option', { value: 1, selected: set === 1 }, '1명'),
             h('option', { value: 2, selected: set === 2 }, '2명 (정·부)')),
-          h('small.muted', n === 1 ? (fx.length >= 2 ? `전담 ${fx.length}명이 번갈아 (고르게)` : '전담 교사 1명') : fx.length >= 2 ? '전담 2명이 함께 (정·부)' : `전담 ${fx.length}명 + 나머지는 다른 교사`));
+          h('small.muted', !fx.length ? '전담 교사가 없어 다른 교사가 고르게 맡음' : n === 1 ? (fx.length >= 2 ? `전담 ${fx.length}명이 번갈아 (고르게)` : '전담 교사 1명') : fx.length >= 2 ? '전담 2명이 함께 (정·부)' : `전담 ${fx.length}명 + 나머지는 다른 교사`));
       }));
   }
 
