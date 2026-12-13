@@ -1,5 +1,5 @@
 /* 감독 배치 (평가 총괄) — 화면
- * 1 교사 명단 · 2 학년 배치 불러오기 · 3 감독 구역 · 4 감독 배치 · 5 엑셀 출력
+ * 1 학년 배치 불러오기 · 2 교사 명단 · 3 감독 구역 · 4 감독 배치 · 5 엑셀 출력
  * 작업 내용은 학년 배치와 따로 브라우저에 저장(tt.director.v1)되고, 상단 [감독 프로젝트 저장]으로 .json 파일로 옮길 수 있다.
  */
 (function (root) {
@@ -50,7 +50,7 @@
         if (!f) return;
         try {
           const obj = JSON.parse(await f.text());
-          if (obj.kind !== 'director') throw new Error('감독 배치 프로젝트가 아닙니다. 학년 담당의 파일은 [2 학년 배치 불러오기]에서 불러오세요.');
+          if (obj.kind !== 'director') throw new Error('감독 배치 프로젝트가 아닙니다. 학년 담당의 파일은 [1 학년 배치 불러오기]에서 불러오세요.');
           dstore.replace(obj);
           TT.toast('감독 배치 프로젝트를 불러왔습니다.', 'ok');
         } catch (err) { TT.toast(err.message, 'err'); }
@@ -120,6 +120,7 @@
     return h('div.stack',
       h('div.card',
         h('h3', '교사 명단 불러오기'),
+        ds.grades.length ? null : h('div.alert.info', '먼저 [1 학년 배치 불러오기]를 하면 별도 고사실(편의반) 전담 교사를 고를 수 있고, 양식에도 편의반 이름이 목록으로 들어갑니다.', h('button.btn', { style: { marginLeft: '8px' }, onclick: () => TT.go(1) }, '1 학년 배치 불러오기')),
         dropzone('감독 시수표나 교사 명단 엑셀을 끌어다 놓거나 클릭하세요', "'이름' 열과 (있으면) 성별·담임·감독 제외·최대 횟수·조정·별도 고사실 전담·기타 열을 읽습니다. 시트가 여럿이면 명단이 가장 긴 시트를 씁니다.", '.xlsx,.xls,.xlsm', false, (f) => importTeachers(f[0])),
         h('div.btn-row', h('button.btn', {
           onclick: async () => {
@@ -273,7 +274,7 @@
         }),
         h('td.num', c.main), h('td.num', c.sub), h('td.num', c.conv || ''), h('td.num', c.wait), h('td.num', c.hall),
         h('td.num', h('strong', need)),
-        h('td.num', { class: av < need ? 'text-err' : '' }, av));
+        ds.teachers.length ? h('td.num', { class: av < need ? 'text-err' : '' }, av) : h('td.num.muted', '-'));
     });
     return h('div.stack',
       h('div.card',
@@ -497,7 +498,7 @@
 
   function renderZones(ds) {
     const { slots } = calc(ds);
-    if (!slots.length) return h('div.card', h('p', '먼저 [2 학년 배치 불러오기]에서 학년 담당의 프로젝트를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(2) }, '학년 배치 불러오기'));
+    if (!slots.length) return h('div.card', h('p', '먼저 [1 학년 배치 불러오기]에서 학년 담당의 프로젝트를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(1) }, '학년 배치 불러오기'));
     if (!slots.some((s) => s.key === zoneSlot)) zoneSlot = slots[0].key;
     const s = slots.find((x) => x.key === zoneSlot);
     const set = (k, v) => up((st) => (st.settings[k] = v));
@@ -849,15 +850,15 @@
       h('div.rule-row',
         h('span', h('strong', '담임 교사'), ` (${hr}명)는 이 교시 감독에서 되도록 빼기:`),
         periods.map((p) => h('label.check', h('input', { type: 'checkbox', checked: R.homeroomAvoid.includes(p), onchange: (e) => setR((r) => { r.homeroomAvoid = e.target.checked ? [...r.homeroomAvoid, p] : r.homeroomAvoid.filter((x) => x !== p); }) }), p)),
-        hr ? null : h('small.muted', '— [1 교사 명단]에서 담임을 표시하세요.')),
-      h('p.muted', '담임 교사는 그 교시에 다른 교사로 채울 수 없을 때만 들어갑니다. 교사마다 최대 횟수(예: 4회)·감독 제외는 [1 교사 명단]에서, 감독할 수 없는 교시는 아래 [교사별 시수표]에서 빈칸을 눌러 정합니다.'),
+        hr ? null : h('small.muted', '— [2 교사 명단]에서 담임을 표시하세요.')),
+      h('p.muted', '담임 교사는 그 교시에 다른 교사로 채울 수 없을 때만 들어갑니다. 교사마다 최대 횟수(예: 4회)·감독 제외는 [2 교사 명단]에서, 감독할 수 없는 교시는 아래 [교사별 시수표]에서 빈칸을 눌러 정합니다.'),
       numRules(ds, c, setR),
       h('p.muted', '다른 교사로 채울 수 있으면 지키고, 사람이 모자라면 어쩔 수 없이 넘깁니다 (넘긴 곳은 아래에 주황색으로 알려 줍니다). 편의반(별도 고사실) 전담 교사는 이 두 조건의 예외입니다 (매 교시 그 방을 맡을 수 있음).'),
       convCard(ds),
       h('details', { open: mixedN ? true : null },
         h('summary', h('strong', '남녀 정·부 감독'), ` — 체크한 교시·학년의 시험실은 정감독·부감독을 반드시 남녀 한 명씩 (${mixedN ? mixedN + '곳 사용 중' : '사용 안 함'})`),
         h('p.muted', `감독 가능 교사: 남 ${genders['남']} · 여 ${genders['여']}` + (genders[''] ? ` · 성별 모름 ${genders['']} (남녀 조건 자리에는 들어가지 않습니다)` : '') + '. 학년 이름을 누르면 그 학년 모든 교시를 한 번에 체크합니다.'),
-        genders['남'] && genders['여'] ? null : h('div.alert.warn', '남녀 조건을 쓰려면 [1 교사 명단]에서 교사의 성별을 넣어 주세요.'),
+        genders['남'] && genders['여'] ? null : h('div.alert.warn', '남녀 조건을 쓰려면 [2 교사 명단]에서 교사의 성별을 넣어 주세요.'),
         h('div.table-scroll', table),
         mixedN ? h('button.btn.ghost', { onclick: () => setR((r) => (r.mixed = {})) }, '모두 해제') : null),
       h('p.muted', '조건을 바꾼 뒤에는 [자동 배치 다시 하기]를 누르세요. 직접 지정한 칸은 그대로 남습니다.'));
@@ -914,7 +915,7 @@
         const set = ds.rules.convStaff?.[norm(nm)];
         const who = students.get(norm(nm)) || [];
         return h('div.rule-row',
-          h('span', h('strong', nm), who.length ? h('small.muted', ` (학생 ${who.join(', ')})`) : h('small.text-err', ' (편의반 학생 없음 — 감독 자리 없음)'), ' — 전담 ', fx.length ? fx.map((t) => t.name).join(', ') : h('span.text-err', '없음 ([1 교사 명단]에서 지정)')),
+          h('span', h('strong', nm), who.length ? h('small.muted', ` (학생 ${who.join(', ')})`) : h('small.text-err', ' (편의반 학생 없음 — 감독 자리 없음)'), ' — 전담 ', fx.length ? fx.map((t) => t.name).join(', ') : h('span.text-err', '없음 ([2 교사 명단]에서 지정)')),
           h('span', '· 한 교시 감독'),
           h('select', { onchange: (e) => setStaff(nm, e.target.value === '' ? null : +e.target.value) },
             h('option', { value: '', selected: !set }, `자동 (전담 수 = ${Math.min(2, Math.max(1, fx.length))}명)`),
@@ -926,8 +927,8 @@
 
   function renderAssign(ds) {
     const c = calc(ds);
-    if (!c.slots.length) return h('div.card', h('p', '먼저 [2 학년 배치 불러오기]에서 학년 담당의 프로젝트를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(2) }, '학년 배치 불러오기'));
-    if (!ds.teachers.length) return h('div.card', h('p', '먼저 [1 교사 명단]에서 교사를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(1) }, '교사 명단'));
+    if (!c.slots.length) return h('div.card', h('p', '먼저 [1 학년 배치 불러오기]에서 학년 담당의 프로젝트를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(1) }, '학년 배치 불러오기'));
+    if (!ds.teachers.length) return h('div.card', h('p', '먼저 [2 교사 명단]에서 교사를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(2) }, '교사 명단'));
     const empty = c.issues.filter((i) => i.kind === 'empty').length;
     const other = c.issues.filter((i) => i.kind !== 'empty' && i.kind !== 'rule');
     const rules = c.issues.filter((i) => i.kind === 'rule');
@@ -1004,8 +1005,8 @@
   }
 
   const ok = (b, text) => (b ? { kind: 'ok', text } : null);
-  TT.registerStep({ mode: 'director', n: 1, title: '교사 명단', desc: '감독할 교사를 불러오고, 감독 제외·조정(이월·혜택)·별도 고사실 전담을 정합니다.', render: renderTeachers, status: (s) => ok(s.teachers.length, `${s.teachers.length}명`) });
-  TT.registerStep({ mode: 'director', n: 2, title: '학년 배치 불러오기', desc: '학년 담당이 저장한 프로젝트를 불러와 교시별 시험실·자습실을 모읍니다.', render: renderGrades, status: (s) => ok(s.grades.length, s.grades.map((g) => g.grade).join('·') + '학년') });
+  TT.registerStep({ mode: 'director', n: 2, title: '교사 명단', desc: '감독할 교사를 불러오고, 감독 제외·조정(이월·혜택)·별도 고사실 전담을 정합니다.', render: renderTeachers, status: (s) => ok(s.teachers.length, `${s.teachers.length}명`) });
+  TT.registerStep({ mode: 'director', n: 1, title: '학년 배치 불러오기', desc: '학년 담당이 저장한 프로젝트를 불러와 교시별 시험실·자습실을 모읍니다.', render: renderGrades, status: (s) => ok(s.grades.length, s.grades.map((g) => g.grade).join('·') + '학년') });
   TT.registerStep({ mode: 'director', n: 3, title: '감독 구역', desc: '자습실 몇 개를 한 명이 볼지, 복도 감독을 어떻게 나눌지 정합니다.', render: renderZones, status: () => null });
   TT.registerStep({
     mode: 'director', n: 4, title: '감독 배치', desc: '감독을 자동으로 고르게 배치하고, 칸을 눌러 바꿉니다.', render: renderAssign,
