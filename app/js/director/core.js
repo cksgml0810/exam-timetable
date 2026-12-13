@@ -33,6 +33,9 @@
     rules: {
       homeroomAvoid: [], // 담임 교사가 되도록 감독하지 않을 교시 이름 (예: ['1교시'])
       mixed: {}, // '교시key|학년id' → true : 정·부 감독을 반드시 남녀로
+      consecMax: 0, // 연속 감독 최대 교시 수 (0 = 제한 없음, 1 = 연속 금지, 2 = 3연속 금지)
+      dayMax: null, // 하루 감독 최대 횟수 (null = 제한 없음)
+      convStaff: {}, // 별도 고사실 이름(띄어쓰기 없이) → 감독 인원 1|2 (없으면 전담 교사 수, 최대 2)
     },
     seed: 1,
     floorPlan: null, // { fileName, floors } : 평가 총괄이 올린 교실 배치도 (없으면 학년 담당이 올린 것)
@@ -116,6 +119,18 @@
   TT.dMixed = (ds, d) => (d.type === 'main' || d.type === 'sub') && !d.conv && !!ds.rules.mixed[`${d.slotKey}|${d.gradeId}`];
   /** 같은 시험실의 짝 (정 ↔ 부) */
   TT.dPartnerKey = (d) => (d.type === 'main' ? d.key.replace('|main|', '|sub|') : d.key.replace('|sub|', '|main|'));
+  /** 별도 고사실 전담 교사 (감독 제외가 아닌) */
+  TT.dConvTeachers = (ds, roomName) => ds.teachers.filter((t) => !t.exclude && t.fixed && norm(t.fixed) === norm(roomName));
+  /** 별도 고사실 감독 인원: 직접 정한 값, 없으면 전담 교사 수 (1~2) */
+  TT.dConvStaff = (ds, roomName) => {
+    const v = ds.rules.convStaff?.[norm(roomName)];
+    if (v === 1 || v === 2) return v;
+    return Math.min(2, Math.max(1, TT.dConvTeachers(ds, roomName).length));
+  };
+  /** 편의반 과목 표시 (시험이 없는 학생은 '자습') */
+  TT.dConvSubj = (x) => [...new Set(x.students.map((q) => (q.subject ? TT.shortName(q.subject) : '자습')))].join(', ');
+  /** 연속·하루 제한을 따르지 않아도 되는 교사 (별도 고사실 전담) */
+  const ruleFree = (t) => !!t.fixed;
   /** 담임 교사가 피할 교시인지 */
   TT.dAvoidHR = (ds, t, slotKey) => !!t.homeroom && ds.rules.homeroomAvoid.includes(slotKey.split('|').pop());
 
@@ -263,8 +278,9 @@
         const order = new Map(g.project.rooms.map((r, i) => [r.id, i]));
         const used = sl.rooms.filter((x) => x.kind === 'exam' || x.kind === 'conv').sort((a, b) => order.get(a.room.id) - order.get(b.room.id));
         for (const x of used) {
-          out.push({ ...base, key: `${s.key}|${g.id}|main|${x.room.id}`, type: 'main', rooms: [x.room.id], label: x.room.name, conv: x.kind === 'conv' });
-          if (x.kind === 'exam') out.push({ ...base, key: `${s.key}|${g.id}|sub|${x.room.id}`, type: 'sub', rooms: [x.room.id], label: x.room.name });
+          const conv = x.kind === 'conv';
+          out.push({ ...base, key: `${s.key}|${g.id}|main|${x.room.id}`, type: 'main', rooms: [x.room.id], label: x.room.name, conv });
+          if (!conv || TT.dConvStaff(ds, x.room.name) >= 2) out.push({ ...base, key: `${s.key}|${g.id}|sub|${x.room.id}`, type: 'sub', rooms: [x.room.id], label: x.room.name, conv });
         }
         for (const kind of ['wait', 'hall']) {
           for (const grp of TT.dGroups(ds, s.key, g, sl, kind).groups) {
@@ -299,12 +315,16 @@
     const all = TT.dSlots(ds);
     const slotIndex = new Map(all.map((s, i) => [s.key, i]));
     const prevOf = new Map(all.map((s, i) => [s.key, i > 0 && all[i - 1].dayKey === s.dayKey ? all[i - 1].key : null]));
+    const nextOf = new Map(all.map((s, i) => [s.key, i < all.length - 1 && all[i + 1].dayKey === s.dayKey ? all[i + 1].key : null]));
+    const consecMax = +ds.rules.consecMax || 0;
+    const dayMax = ds.rules.dayMax == null || ds.rules.dayMax === '' ? 0 : +ds.rules.dayMax;
     slots.sort((a, b) => slotIndex.get(a) - slotIndex.get(b));
     const teachers = ds.teachers.filter((t) => !t.exclude);
     const rnd = rng(ds.seed || 1);
     const tie = new Map(teachers.map((t) => [t.id, rnd()]));
     const total = new Map(teachers.map((t) => [t.id, +t.adjust || 0]));
     const done = new Map(teachers.map((t) => [t.id, 0])); // 이번 시험 감독 수 (최대 횟수 비교)
+    const convDone = new Map(teachers.map((t) => [t.id, 0])); // 별도 고사실 감독 수 (전담 교사끼리 번갈아)
     const byType = new Map(teachers.map((t) => [t.id, { main: 0, sub: 0, wait: 0, hall: 0 }]));
     const byDay = new Map(teachers.map((t) => [t.id, {}]));
     const busy = new Map(); // 교시key → Set(교사id)
@@ -312,6 +332,7 @@
       if (!total.has(tid)) return;
       total.set(tid, total.get(tid) + 1);
       done.set(tid, done.get(tid) + 1);
+      if (d.conv) convDone.set(tid, convDone.get(tid) + 1);
       byType.get(tid)[d.type]++;
       const day = byDay.get(tid);
       day[d.dayKey] = (day[d.dayKey] || 0) + 1;
@@ -329,7 +350,7 @@
     const TYPE_ORDER = { main: 0, sub: 1, wait: 2, hall: 3 };
     for (const sk of slots) {
       // 전담 편의반 먼저, 나머지는 정·부·자습·복도를 번갈아 (한 종류가 먼저 몰리지 않게)
-      const rest = duties.filter((d) => d.slotKey === sk && !(ds.manual[d.key] && valid.has(ds.manual[d.key])));
+      const rest = duties.filter((d) => d.slotKey === sk && ds.manual[d.key] !== '-' && !(ds.manual[d.key] && valid.has(ds.manual[d.key])));
       const seq = {};
       const list = rest.map((d) => ({ d, n: (seq[d.type] = (seq[d.type] || 0) + 1) }))
         .sort((a, b) => (b.d.conv ? 1 : 0) - (a.d.conv ? 1 : 0) || a.n - b.n || TYPE_ORDER[a.d.type] - TYPE_ORDER[b.d.type])
@@ -346,9 +367,27 @@
           const pg = ptid ? ds.teachers.find((t) => t.id === ptid)?.gender : '';
           need = pg === '남' ? '여' : pg === '여' ? '남' : ptid ? null : 'any';
         }
+        // 연속·하루 제한을 넘기는 정도 (0이면 괜찮음)
+        const isBusy = (k, tid) => !!k && !!busy.get(k)?.has(tid);
+        const over = (t) => {
+          if (ruleFree(t)) return 0;
+          let v = 0;
+          if (dayMax && (byDay.get(t.id)[d.dayKey] || 0) + 1 > dayMax) v += 2;
+          if (consecMax) {
+            let run = 1;
+            for (let k = prevKey; isBusy(k, t.id); k = prevOf.get(k)) run++;
+            for (let k = nextOf.get(sk); isBusy(k, t.id); k = nextOf.get(k)) run++;
+            if (run > consecMax) v += 1;
+          }
+          return v;
+        };
         if (d.conv) {
+          // 전담 교사 중 (2명이면) 덜 한 교사, 연속을 피해서
           const nm = norm(convName(ds, d));
-          pick = teachers.find((t) => t.fixed && norm(t.fixed) === nm && can(t)) || null;
+          const fx = teachers.filter((t) => t.fixed && norm(t.fixed) === nm && can(t));
+          const run = (t) => (prevKey && busy.get(prevKey)?.has(t.id) ? 1 : 0);
+          fx.sort((a, b) => convDone.get(a.id) - convDone.get(b.id) || (consecMax ? run(a) - run(b) : 0) || done.get(a.id) - done.get(b.id) || tie.get(a.id) - tie.get(b.id));
+          pick = fx[0] || null;
         }
         if (!pick) {
           let cands = teachers.filter(can);
@@ -358,7 +397,9 @@
           }
           const avoid = (t) => (TT.dAvoidHR(ds, t, sk) ? 1 : 0);
           const prevBusy = (t) => (prevKey && busy.get(prevKey)?.has(t.id) ? 1 : 0);
-          cands.sort((a, b) => avoid(a) - avoid(b)
+          const ov = new Map(cands.map((t) => [t.id, over(t)]));
+          cands.sort((a, b) => ov.get(a.id) - ov.get(b.id)
+            || avoid(a) - avoid(b)
             || total.get(a.id) - total.get(b.id)
             || lack(a.id, d.type) - lack(b.id, d.type)
             || (byDay.get(a.id)[d.dayKey] || 0) - (byDay.get(b.id)[d.dayKey] || 0)
@@ -379,6 +420,7 @@
     for (const d of duties) {
       const m = ds.manual[d.key];
       const a = ds.auto[d.key];
+      if (m === '-') { assign.set(d.key, { tid: null, manual: true }); continue; } // 직접 비움
       const tid = m && valid.has(m) ? m : a && valid.has(a) ? a : null;
       assign.set(d.key, { tid, manual: !!(m && valid.has(m)) });
     }
@@ -386,7 +428,7 @@
     const seen = new Map();
     for (const d of duties) {
       const { tid } = assign.get(d.key);
-      if (!tid) { issues.push({ key: d.key, kind: 'empty', text: '감독 미배정' }); continue; }
+      if (!tid) { if (ds.manual[d.key] !== '-') issues.push({ key: d.key, kind: 'empty', text: '감독 미배정' }); continue; }
       const t = valid.get(tid);
       const k = d.slotKey + '|' + tid;
       if (seen.has(k)) issues.push({ key: d.key, kind: 'double', text: `${t.name}: 같은 교시에 감독 두 곳` });
@@ -398,6 +440,41 @@
         const mt = m && valid.get(m);
         if (mt && (!mt.gender || !t.gender)) issues.push({ key: d.key, kind: 'gender', text: `${d.label}: 남녀 정·부 감독 — 성별을 모르는 교사 (${[mt, t].filter((x) => !x.gender).map((x) => x.name).join(', ')})` });
         else if (mt && mt.gender === t.gender) issues.push({ key: d.key, kind: 'gender', text: `${d.label}: 남녀 정·부 감독이어야 하는데 정·부가 모두 ${t.gender}교사 (${mt.name}, ${t.name})` });
+      }
+    }
+    // 연속·하루 제한 (조건과 다른 곳: kind 'rule')
+    const consecMax = +ds.rules.consecMax || 0;
+    const dayMax = ds.rules.dayMax == null || ds.rules.dayMax === '' ? 0 : +ds.rules.dayMax;
+    if (consecMax || dayMax) {
+      const all = TT.dSlots(ds);
+      const pos = new Map(all.map((x, i) => [x.key, i]));
+      const label = new Map(all.map((x) => [x.key, `${x.dayLabel} ${x.period}`]));
+      const mine = new Map(); // 교사id → [감독...]
+      for (const d of duties) {
+        const tid = assign.get(d.key).tid;
+        if (!tid) continue;
+        if (!mine.has(tid)) mine.set(tid, []);
+        mine.get(tid).push(d);
+      }
+      for (const [tid, list] of mine) {
+        const t = valid.get(tid);
+        if (ruleFree(t)) continue;
+        const byDay = new Map();
+        list.forEach((d) => { if (!byDay.has(d.dayKey)) byDay.set(d.dayKey, []); byDay.get(d.dayKey).push(d); });
+        for (const [, ds_] of byDay) {
+          ds_.sort((a, b) => pos.get(a.slotKey) - pos.get(b.slotKey));
+          const day = label.get(ds_[0].slotKey).split(' ')[0];
+          if (dayMax && ds_.length > dayMax) issues.push({ key: ds_[ds_.length - 1].key, kind: 'rule', tid, text: `${t.name}: ${day} 감독 ${ds_.length}회 (하루 최대 ${dayMax}회)` });
+          if (consecMax) {
+            let run = [ds_[0]];
+            const flush = () => { if (run.length > consecMax) issues.push({ key: run[run.length - 1].key, kind: 'rule', tid, text: `${t.name}: ${day} ${run.map((x) => label.get(x.slotKey).split(' ')[1]).join('·')} 연속 감독` }); };
+            for (let i = 1; i < ds_.length; i++) {
+              if (pos.get(ds_[i].slotKey) === pos.get(ds_[i - 1].slotKey) + 1) run.push(ds_[i]);
+              else { flush(); run = [ds_[i]]; }
+            }
+            flush();
+          }
+        }
       }
     }
     return { assign, issues };

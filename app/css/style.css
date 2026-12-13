@@ -510,3 +510,16 @@ fieldset.lock-fs .card { background: #fcfcfd; }
 .rules-tbl td, .rules-tbl th { text-align: center; }
 .rules-tbl td:first-child, .rules-tbl th:first-child { text-align: left; }
 .rules-tbl td.on { background: #fdf2f8; }
+/* 감독 바꾸기: 묶음 · 맞바꾸기 · 끌어 놓기 */
+.tg.fx { background: #ede9fe; color: #5b21b6; }
+.pick-group { display: grid; gap: 6px; }
+.pick-title { font-weight: 700; font-size: 13px; }
+.pick-search { flex: 1; min-width: 220px; }
+.pick-item.swap { border-color: #a5b4fc; background: #f5f7ff; }
+.pick-item .pk-swap { color: #4338ca !important; font-weight: 600; }
+.duty-tbl td.duty.rule { background: #ffedd5; color: #9a3412; }
+.duty-tbl td.duty.drop { outline: 3px dashed var(--accent); outline-offset: -3px; }
+.duty-tbl td.duty[draggable="true"] { cursor: grab; }
+.find-box { display: flex; align-items: center; gap: 6px; }
+.conv-rules { display: grid; gap: 4px; margin: 6px 0; padding: 8px 10px; background: #fff7ed; border-radius: 8px; }
+details.alert summary { cursor: pointer; }

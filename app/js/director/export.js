@@ -66,7 +66,7 @@
     // 제목 + 이름 넣는 칸 (넣으면 그 선생님 칸이 칠해짐)
     const inputCol = last;
     box(ws, 1, 1, 1, Math.max(3, last - 4), `${ctx.title ? ctx.title + ' ' : ''}${first.dayNo}일차 감독표`, { bold: true, size: 16, border: false, align: 'left' });
-    if (last - 3 >= 4) box(ws, 1, last - 3, 1, inputCol - 1, '본인 이름 →', { bold: true, border: false, align: 'right' });
+    if (last - 3 >= 4) box(ws, 1, last - 3, 1, inputCol - 1, '이름 찾기 (일부만 써도 됨) →', { bold: true, border: false, align: 'right' });
     put(ws, 1, inputCol, '', { fill: C.input, bold: true, size: 11 });
     ws.getRow(1).height = 30;
     // 별도 고사실 학생
@@ -119,7 +119,7 @@
           put(ws, rCls, base + k, TT.dRoomClasses(g, x), { size: 9, fill: fillOf(x) });
         });
         // 과목 (같은 글자 이어지면 합침)
-        const subj = (x) => (x.kind === 'exam' ? `<${[...new Set(x.sections.map((q) => TT.shortName(q.subject)))].join(', ')}>` : x.kind === 'wait' ? '자습' : `<${[...new Set(x.students.map((q) => TT.shortName(q.subject)))].join(', ')}>`);
+        const subj = (x) => (x.kind === 'exam' ? `<${[...new Set(x.sections.map((q) => TT.shortName(q.subject)))].join(', ')}>` : x.kind === 'wait' ? '자습' : `<${TT.dConvSubj(x)}>`);
         for (let k = 0; k < cols.length;) {
           let n = 1;
           while (k + n < cols.length && subj(cols[k + n]) === subj(cols[k])) n++;
@@ -140,7 +140,8 @@
           }
           put(ws, rMain, base + k, ctx.nameOf(dutyAt(s, 'main', g.id, x.room.id)), { bold: true, size: 10, fill: fillOf(x) });
           nameCells.push([rMain, base + k]);
-          if (x.kind === 'exam') { put(ws, rSub, base + k, ctx.nameOf(dutyAt(s, 'sub', g.id, x.room.id)), { size: 10 }); nameCells.push([rSub, base + k]); }
+          const sb = dutyAt(s, 'sub', g.id, x.room.id);
+          if (sb) { put(ws, rSub, base + k, ctx.nameOf(sb), { size: 10, fill: fillOf(x) }); nameCells.push([rSub, base + k]); }
           k++;
         }
         // 복도 (같은 구역 이어지면 합침)
@@ -164,7 +165,7 @@
     const tl = ws.getCell(5, 4).address;
     ws.addConditionalFormatting({
       ref: `${tl}:${ws.getCell(r, last).address}`,
-      rules: [{ type: 'expression', priority: 1, formulae: [`AND(${inputRef}<>"",${tl}=${inputRef})`], style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFFFE066' } }, font: { bold: true, color: { argb: 'FFB91C1C' } } } }],
+      rules: [{ type: 'expression', priority: 1, formulae: [`AND(TRIM(${inputRef})<>"",${tl}<>"",ISNUMBER(SEARCH(SUBSTITUTE(${inputRef}," ",""),${tl})))`], style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFFFE066' } }, font: { bold: true, color: { argb: 'FFB91C1C' } } } }],
     });
     ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1, margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 }, horizontalCentered: true };
     void nameCells;

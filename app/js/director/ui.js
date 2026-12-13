@@ -485,6 +485,55 @@
   let view = 'sheet';
   let viewDay = null;
   let findName = '';
+  const isHit = (nm) => { const q = findName.replace(/\s+/g, ''); return !!q && !!nm && nm.includes(q); };
+
+  /* ---------- 직접 바꾸기: 되돌리기 · 맞바꾸기 ---------- */
+  const history = []; // 직접 지정 이전 상태 (되돌리기)
+  function setManual(mut, msg) {
+    history.push(JSON.stringify(dstore.state.manual));
+    if (history.length > 50) history.shift();
+    up((s) => { s.manual = { ...s.manual }; mut(s.manual); });
+    if (msg) TT.toast(msg, 'ok');
+  }
+  function undo() {
+    if (!history.length) return;
+    const prev = JSON.parse(history.pop());
+    up((s) => (s.manual = prev));
+    TT.toast('직접 바꾼 것을 하나 되돌렸습니다.', 'ok');
+  }
+  /** 두 감독 자리의 교사를 맞바꿈 (빈자리면 옮김) */
+  function swapDuties(ds, c, a, b) {
+    if (a.key === b.key) return;
+    const ta = c.assign.get(a.key)?.tid || null;
+    const tb = c.assign.get(b.key)?.tid || null;
+    if (!ta && !tb) return;
+    const name = tName(ds);
+    setManual((m) => { m[a.key] = tb || '-'; m[b.key] = ta || '-'; },
+      ta && tb ? `맞바꿈: ${name(ta)} ↔ ${name(tb)}` : `${name(ta || tb)} 선생님을 옮겼습니다.`);
+  }
+
+  /** 교사 t를 감독 자리 d에 넣으면 생기는 조건 경고 */
+  function ruleWarn(ds, c, t, d) {
+    if (t.fixed) return '';
+    const R = ds.rules;
+    const st = c.stats.get(t.id);
+    const daySlots = c.slots.filter((s) => s.dayKey === d.dayKey);
+    const i = daySlots.findIndex((s) => s.key === d.slotKey);
+    const busy = (s) => s && s.key !== d.slotKey && (st.bySlot[s.key] || []).length > 0;
+    const out = [];
+    const dayMax = R.dayMax == null || R.dayMax === '' ? 0 : +R.dayMax;
+    if (dayMax) {
+      const n = daySlots.filter((s) => busy(s)).length + 1;
+      if (n > dayMax) out.push(`이날 ${n}회째 (최대 ${dayMax})`);
+    }
+    if (+R.consecMax) {
+      let run = 1;
+      for (let k = i - 1; busy(daySlots[k]); k--) run++;
+      for (let k = i + 1; busy(daySlots[k]); k++) run++;
+      if (run > +R.consecMax) out.push(`${run}교시 연속`);
+    }
+    return out.join(' · ');
+  }
 
   function pickTeacher(ds, c, d) {
     const name = tName(ds);
@@ -498,41 +547,102 @@
       mixed && pt && pt.id !== t.id && pt.gender && t.gender === pt.gender ? `${d.type === 'main' ? '부' : '정'}감독(${pt.name})과 같은 성별` : '',
       mixed && !t.gender ? '성별 모름' : '',
       TT.dAvoidHR(ds, t, d.slotKey) ? '담임 — 피할 교시' : '',
+      ruleWarn(ds, c, t, d),
     ].filter(Boolean).join(' · ');
-    const list = ds.teachers.map((t) => {
+    const list = ds.teachers.filter((t) => t.id !== cur?.tid).map((t) => {
       const st = c.stats.get(t.id);
-      const why = t.exclude ? '감독 제외' : (ds.off[t.id] || {})[d.slotKey] ? '불가 교시' : busyAt.has(t.id) ? `이 교시 ${TT.DUTY_TYPES[busyAt.get(t.id).type]} ${busyAt.get(t.id).label}` : (t.max != null && t.max !== '' && st.total >= +t.max) ? `최대 ${t.max}회` : '';
-      return { t, st, why, score: st.total + (+t.adjust || 0), warn: warnOf(t) };
-    }).sort((a, b) => (a.why ? 1 : 0) - (b.why ? 1 : 0) || (a.warn ? 1 : 0) - (b.warn ? 1 : 0) || a.score - b.score || a.st[d.type] - b.st[d.type] || a.t.name.localeCompare(b.t.name, 'ko'));
+      const other = busyAt.get(t.id);
+      const why = t.exclude ? '감독 제외' : (ds.off[t.id] || {})[d.slotKey] ? '불가 교시' : (t.max != null && t.max !== '' && st.total >= +t.max) ? `최대 ${t.max}회` : '';
+      return { t, st, why, other, score: st.total + (+t.adjust || 0), warn: warnOf(t) };
+    });
+    const order = (a, b) => a.score - b.score || a.st[d.type] - b.st[d.type] || a.t.name.localeCompare(b.t.name, 'ko');
+    const groups = [
+      ['추천 — 이 교시에 비어 있는 교사 (감독 횟수 적은 순)', list.filter((x) => !x.other && !x.why && !x.warn)],
+      ['조건 경고 — 넣을 수는 있지만 조건과 다름', list.filter((x) => !x.other && !x.why && x.warn)],
+      ['맞바꾸기 — 이 교시 다른 자리를 감독 중 (누르면 두 자리를 맞바꿈)', list.filter((x) => x.other && !x.why)],
+      ['안 됨 — 감독 제외·불가 교시·최대 횟수 (눌러서 그래도 넣을 수 있음)', list.filter((x) => x.why)],
+    ].map(([t, l]) => [t, l.sort(order)]);
     let close;
-    const set = (tid) => { up((s) => { s.manual = { ...s.manual }; if (tid) s.manual[d.key] = tid; else delete s.manual[d.key]; }); close(); };
+    const set = (tid) => { setManual((m) => { if (tid) m[d.key] = tid; else delete m[d.key]; }); close(); };
+    const swapWith = (x) => { swapDuties(ds, c, d, x); close(); };
     const g = gradeOf(ds, d.gradeId);
+    const item = ({ t, st, why, other, score, warn }) => h('button.pick-item' + (why ? '.busy' : '') + (other ? '.swap' : '') + (warn && !why ? '.warn' : ''), {
+      'data-name': t.name,
+      onclick: () => (other ? swapWith(other) : set(t.id)),
+    },
+    h('strong', t.name, t.gender ? h('span.tg.' + (t.gender === '남' ? 'm' : 'f'), t.gender) : null, t.homeroom ? h('span.tg.hr', '담임') : null, t.fixed ? h('span.tg.fx', '전담') : null),
+    other ? h('small.pk-swap', `⇄ 지금 ${TT.DUTY_TYPES[other.type]} ${other.label}`) : null,
+    warn && !why ? h('small.pk-warn', warn) : null,
+    h('span', `${score}회${t.adjust ? ` (조정 ${t.adjust > 0 ? '+' : ''}${t.adjust})` : ''}`), h('small', `정${st.main} 부${st.sub} 자습${st.wait} 복도${st.hall}`),
+    why ? h('small', why) : null);
+    const listBox = h('div.stack', groups.filter(([, l]) => l.length).map(([title, l]) => h('div.pick-group', h('div.pick-title', title, h('small.muted', ` ${l.length}명`)), h('div.pick-list', l.map(item)))));
+    // 이름 찾기: 다시 그리지 않고 보이기/숨기기만 (한글 입력이 끊기지 않게)
+    const filter = (q) => {
+      q = q.replace(/\s+/g, '');
+      listBox.querySelectorAll('.pick-item').forEach((el) => { el.style.display = !q || el.dataset.name.includes(q) ? '' : 'none'; });
+      listBox.querySelectorAll('.pick-group').forEach((gEl) => { gEl.style.display = [...gEl.querySelectorAll('.pick-item')].some((el) => el.style.display !== 'none') ? '' : 'none'; });
+    };
+    const search = h('input.pick-search', {
+      placeholder: '이름으로 찾기 (Enter = 첫 번째 교사 넣기)',
+      oninput: (e) => filter(e.target.value),
+      oncompositionend: (e) => filter(e.target.value),
+      onkeydown: (e) => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        const first = [...listBox.querySelectorAll('.pick-item')].find((el) => el.style.display !== 'none');
+        if (first) first.click();
+      },
+    });
     const body = h('div.stack',
       h('p.muted', `${g.grade}학년 · ${TT.DUTY_TYPES[d.type]}${d.type === 'main' || d.type === 'sub' ? '감독' : ' 감독'} · ${d.label} — 지금: ${cur?.tid ? name(cur.tid) : '없음'}${cur?.manual ? ' (직접 지정)' : ''}`),
       mixed ? h('div.alert.info', `남녀 정·부 감독 교시입니다.${pt ? ` ${d.type === 'main' ? '부' : '정'}감독: ${pt.name}(${pt.gender || '성별 모름'}) → ${pt.gender === '남' ? '여' : pt.gender === '여' ? '남' : '반대 성별'} 교사를 고르세요.` : ''}`) : null,
-      cur?.manual ? h('button.btn', { onclick: () => set(null) }, '자동 배치 결과로 되돌리기') : null,
-      h('div.pick-list', list.map(({ t, st, why, score, warn }) => h('button.pick-item' + (why ? '.busy' : '') + (warn && !why ? '.warn' : '') + (cur?.tid === t.id ? '.on' : ''), { onclick: () => set(t.id) },
-        h('strong', t.name, t.gender ? h('span.tg.' + (t.gender === '남' ? 'm' : 'f'), t.gender) : null, t.homeroom ? h('span.tg.hr', '담임') : null),
-        warn && !why ? h('small.pk-warn', warn) : null,
-        h('span', `${score}회${t.adjust ? ` (조정 ${t.adjust > 0 ? '+' : ''}${t.adjust})` : ''}`), h('small', `정${st.main} 부${st.sub} 자습${st.wait} 복도${st.hall}`),
-        why ? h('small', why) : null))));
+      h('div.btn-row', search,
+        cur?.manual ? h('button.btn', { onclick: () => set(null) }, '자동 배치 결과로 되돌리기') : null,
+        cur?.tid ? h('button.btn.ghost', { onclick: () => { setManual((m) => (m[d.key] = '-')); close(); } }, '이 자리 비우기') : null),
+      listBox);
     close = TT.modal(`감독 바꾸기 — ${d.label}`, body, { wide: true });
+    setTimeout(() => search.focus(), 50);
+  }
+
+  /* ---------- 이름 찾기: 다시 그리지 않고 칠하기만 (한글 입력이 끊기지 않게) ---------- */
+  function applyFind() {
+    const q = findName.replace(/\s+/g, '');
+    let n = 0;
+    document.querySelectorAll('[data-tn]').forEach((el) => {
+      const hit = !!q && el.dataset.tn.split('|').some((x) => x && x.includes(q));
+      el.classList.toggle(el.dataset.hitcls || 'hit', hit);
+      if (hit) n++;
+    });
+    const out = document.getElementById('find-count');
+    if (out) out.textContent = q ? (n ? `${n}곳` : '없음') : '';
   }
 
   /** 날짜 하나의 감독표 (보내 준 감독표 모양: 교시마다 고사실 · 응시 학반 · 과목 · 정 · 부 · 복도) */
   function sheetDay(ds, c, day) {
     const name = tName(ds);
-    const issueKeys = new Map(c.issues.map((i) => [i.key, i.text]));
+    const issueKeys = new Map(c.issues.filter((i) => i.kind !== 'rule').map((i) => [i.key, i.text]));
+    const ruleKeys = new Map(c.issues.filter((i) => i.kind === 'rule').map((i) => [i.key, i.text]));
     const cell = (d, extra = {}) => {
       const a = c.assign.get(d.key);
       const nm = a?.tid ? name(a.tid) : '';
-      const hit = findName && nm && nm.includes(findName);
+      const hit = isHit(nm);
+      const rule = ruleKeys.has(d.key);
       return h('td.duty', {
         ...extra,
-        class: [a?.manual ? 'manual' : '', issueKeys.has(d.key) ? 'issue' : '', hit ? 'hit' : '', 't-' + d.type].join(' '),
-        title: issueKeys.get(d.key) || `${TT.DUTY_TYPES[d.type]} · ${d.label}${a?.manual ? ' (직접 지정)' : ''} — 눌러서 바꾸기`,
+        class: [a?.manual ? 'manual' : '', issueKeys.has(d.key) ? 'issue' : rule ? 'rule' : '', hit ? 'hit' : '', 't-' + d.type].join(' '),
+        title: (issueKeys.get(d.key) || ruleKeys.get(d.key) || `${TT.DUTY_TYPES[d.type]} · ${d.label}${a?.manual ? ' (직접 지정)' : ''}`) + ' — 눌러서 바꾸기, 다른 칸으로 끌어서 맞바꾸기',
+        'data-tn': nm,
+        draggable: nm ? 'true' : null,
+        ondragstart: (e) => { e.dataTransfer.setData('text/plain', d.key); e.dataTransfer.effectAllowed = 'move'; },
+        ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add('drop'); },
+        ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+        ondrop: (e) => {
+          e.preventDefault();
+          e.currentTarget.classList.remove('drop');
+          const from = c.byKey.get(e.dataTransfer.getData('text/plain'));
+          if (from) swapDuties(ds, c, from, d);
+        },
         onclick: () => pickTeacher(ds, c, d),
-      }, nm || '미배정');
+      }, nm || (a?.manual ? '(비움)' : '미배정'));
     };
     return c.slots.filter((s) => s.dayKey === day).map((s) => {
       const cols = []; // { g, x }
@@ -549,7 +659,7 @@
       const roomRow = h('tr', cols.map(({ x }) => h('th.k-' + x.kind, shortName(x))));
       const clsRow = h('tr', h('th.rowhead', '응시 학반'), cols.map(({ g, x }) => h('td.muted', TT.dRoomClasses(g, x))));
       // 과목: 같은 글자가 이어지면 합침
-      const subjText = ({ x }) => (x.kind === 'exam' ? [...new Set(x.sections.map((q) => TT.shortName(q.subject)))].join(', ') : x.kind === 'wait' ? '자습' : '편의반 ' + [...new Set(x.students.map((q) => TT.shortName(q.subject)))].join(', '));
+      const subjText = ({ x }) => (x.kind === 'exam' ? [...new Set(x.sections.map((q) => TT.shortName(q.subject)))].join(', ') : x.kind === 'wait' ? '자습' : '편의반 ' + TT.dConvSubj(x));
       const subjCells = [];
       cols.forEach((col, i) => {
         const t = subjText(col);
@@ -573,7 +683,7 @@
         }
         const m = dutyAt('main', g.id, x.room.id);
         rowsOut.main.push(m ? cell(m) : h('td'));
-        const sb = x.kind === 'exam' ? dutyAt('sub', g.id, x.room.id) : null;
+        const sb = dutyAt('sub', g.id, x.room.id);
         rowsOut.sub.push(sb ? cell(sb) : h('td.muted', x.kind === 'conv' ? '-' : ''));
         i++;
       }
@@ -616,7 +726,7 @@
       const label = (d) => (d.type === 'hall' ? `복도${zno(hallNo.get(d.key))}` : d.type === 'wait' ? `자습${zno(waitNo.get(d.key))}` : TT.DUTY_TYPES[d.type]);
       const order = { main: 0, sub: 1, wait: 2, hall: 3 };
       list.sort((a, b) => order[a.type] - order[b.type]);
-      const hit = findName && list.some((d) => nm(d).includes(findName));
+      const hit = list.some((d) => isHit(nm(d)));
       const bad = list.some((d) => issueKeys.has(d.key));
       const kindText = { exam: '시험', wait: '자습', conv: '편의반', empty: '비어 있음' }[x.kind];
       const open = () => {
@@ -631,6 +741,7 @@
         lines: list.length ? list.map((d) => `${label(d)} ${nm(d)}`) : [kindText],
         title: list.map((d) => `${label(d)} 감독 ${nm(d)} · ${d.label}`).join('\n') || kindText,
         onclick: list.length ? open : null,
+        attrs: { 'data-tn': list.map(nm).join('|'), 'data-hitcls': 'fm-hit' },
       };
     };
     return slotPlanMap(ds, s, mark);
@@ -646,8 +757,8 @@
     const head2 = h('tr', c.slots.map((s) => h('th', s.period.replace('교시', ''))), h('th', '정'), h('th', '부'), h('th', '자습'), h('th', '복도'));
     const rows = ds.teachers.map((t) => {
       const st = c.stats.get(t.id);
-      const hit = findName && t.name.includes(findName);
-      return h('tr' + (t.exclude ? '.row-off' : '') + (hit ? '.hit' : ''),
+      const hit = isHit(t.name);
+      return h('tr' + (t.exclude ? '.row-off' : '') + (hit ? '.hit' : ''), { 'data-tn': t.name },
         h('td', h('strong', t.name), t.exclude ? h('small.muted', ' 제외') : null),
         c.slots.map((s) => {
           const ds_ = st.bySlot[s.key] || [];
@@ -699,6 +810,15 @@
         periods.map((p) => h('label.check', h('input', { type: 'checkbox', checked: R.homeroomAvoid.includes(p), onchange: (e) => setR((r) => { r.homeroomAvoid = e.target.checked ? [...r.homeroomAvoid, p] : r.homeroomAvoid.filter((x) => x !== p); }) }), p)),
         hr ? null : h('small.muted', '— [1 교사 명단]에서 담임을 표시하세요.')),
       h('p.muted', '담임 교사는 그 교시에 다른 교사로 채울 수 없을 때만 들어갑니다. 교사마다 최대 횟수(예: 4회)·감독 제외는 [1 교사 명단]에서, 감독할 수 없는 교시는 아래 [교사별 시수표]에서 빈칸을 눌러 정합니다.'),
+      h('div.rule-row',
+        h('span', h('strong', '연속 감독')),
+        h('select', { onchange: (e) => setR((r) => (r.consecMax = +e.target.value)) },
+          [[0, '제한 없음'], [1, '연속 감독 피하기 (예: 1·2교시 연속 X)'], [2, '3교시 연속 피하기 (2교시 연속까지는 괜찮음)']].map(([v, t]) => h('option', { value: v, selected: (+R.consecMax || 0) === v }, t))),
+        h('span', { style: { marginLeft: '16px' } }, h('strong', '하루 최대')),
+        h('select', { onchange: (e) => setR((r) => (r.dayMax = e.target.value === '' ? null : +e.target.value)) },
+          [['', '제한 없음'], [1, '1회'], [2, '2회'], [3, '3회'], [4, '4회']].map(([v, t]) => h('option', { value: v, selected: String(R.dayMax ?? '') === String(v) }, t)))),
+      h('p.muted', '다른 교사로 채울 수 있으면 지키고, 사람이 모자라면 어쩔 수 없이 넘깁니다 (넘긴 곳은 아래에 주황색으로 알려 줍니다). 별도 고사실 전담 교사는 이 두 조건에서 빠집니다.'),
+      convCard(ds),
       h('details', { open: mixedN ? true : null },
         h('summary', h('strong', '남녀 정·부 감독'), ` — 체크한 교시·학년의 시험실은 정감독·부감독을 반드시 남녀 한 명씩 (${mixedN ? mixedN + '곳 사용 중' : '사용 안 함'})`),
         h('p.muted', `감독 가능 교사: 남 ${genders['남']} · 여 ${genders['여']}` + (genders[''] ? ` · 성별 모름 ${genders['']} (남녀 조건 자리에는 들어가지 않습니다)` : '') + '. 학년 이름을 누르면 그 학년 모든 교시를 한 번에 체크합니다.'),
@@ -708,12 +828,36 @@
       h('p.muted', '조건을 바꾼 뒤에는 [자동 배치 다시 하기]를 누르세요. 직접 지정한 칸은 그대로 남습니다.'));
   }
 
+  /** 별도 고사실: 전담 교사 · 감독 인원 */
+  function convCard(ds) {
+    const rooms = convRoomNames(ds);
+    if (!rooms.length) return null;
+    const norm = (x) => String(x || '').replace(/\s+/g, '');
+    const setStaff = (nm, v) => up((st) => { st.rules = { ...st.rules, convStaff: { ...(st.rules.convStaff || {}) } }; if (v) st.rules.convStaff[norm(nm)] = v; else delete st.rules.convStaff[norm(nm)]; });
+    return h('div.conv-rules',
+      h('strong', '별도 고사실'),
+      rooms.map((nm) => {
+        const fx = TT.dConvTeachers(ds, nm);
+        const n = TT.dConvStaff(ds, nm);
+        const set = ds.rules.convStaff?.[norm(nm)];
+        return h('div.rule-row',
+          h('span', h('strong', nm), ' — 전담 ', fx.length ? fx.map((t) => t.name).join(', ') : h('span.text-err', '없음 ([1 교사 명단]에서 지정)')),
+          h('span', '· 한 교시 감독'),
+          h('select', { onchange: (e) => setStaff(nm, e.target.value === '' ? null : +e.target.value) },
+            h('option', { value: '', selected: !set }, `자동 (전담 수 = ${Math.min(2, Math.max(1, fx.length))}명)`),
+            h('option', { value: 1, selected: set === 1 }, '1명'),
+            h('option', { value: 2, selected: set === 2 }, '2명 (정·부)')),
+          h('small.muted', n === 1 ? (fx.length >= 2 ? `전담 ${fx.length}명이 번갈아 (고르게)` : '전담 교사 1명') : fx.length >= 2 ? '전담 2명이 함께 (정·부)' : `전담 ${fx.length}명 + 나머지는 다른 교사`));
+      }));
+  }
+
   function renderAssign(ds) {
     const c = calc(ds);
     if (!c.slots.length) return h('div.card', h('p', '먼저 [2 학년 배치 불러오기]에서 학년 담당의 프로젝트를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(2) }, '학년 배치 불러오기'));
     if (!ds.teachers.length) return h('div.card', h('p', '먼저 [1 교사 명단]에서 교사를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(1) }, '교사 명단'));
     const empty = c.issues.filter((i) => i.kind === 'empty').length;
-    const other = c.issues.filter((i) => i.kind !== 'empty');
+    const other = c.issues.filter((i) => i.kind !== 'empty' && i.kind !== 'rule');
+    const rules = c.issues.filter((i) => i.kind === 'rule');
     const hasAuto = Object.keys(ds.auto).length > 0;
     const manualN = c.duties.filter((d) => c.assign.get(d.key)?.manual).length;
     const run = (seedInc) => up((s) => { if (seedInc) s.seed = (s.seed || 1) + 1; s.auto = TT.dAutoAssign(s); });
@@ -725,10 +869,12 @@
         h('div.btn-row',
           h('button.btn.primary', { onclick: () => run(false) }, hasAuto ? '자동 배치 다시 하기' : '자동 배치'),
           hasAuto ? h('button.btn', { onclick: () => run(true), title: '같은 규칙으로 다른 조합을 만듭니다' }, '다른 조합으로') : null,
-          manualN ? h('button.btn.ghost', { onclick: () => confirm('직접 지정한 감독을 모두 지울까요?') && up((s) => (s.manual = {})) }, '직접 지정 모두 지우기') : null)),
+          history.length ? h('button.btn', { onclick: undo, title: '직접 바꾼 것을 하나씩 되돌립니다' }, `↶ 되돌리기 (${history.length})`) : null,
+          manualN ? h('button.btn.ghost', { onclick: () => confirm('직접 지정한 감독을 모두 지울까요?') && setManual((m) => Object.keys(m).forEach((k) => delete m[k])) }, '직접 지정 모두 지우기') : null)),
       empty ? h('div.alert.warn', `감독이 정해지지 않은 자리 ${empty}개` + (hasAuto ? ' — 감독할 수 있는 교사가 모자랍니다. 감독 제외·최대 횟수·불가 교시를 확인하세요.' : ' — [자동 배치]를 누르세요.')) : null,
       other.length ? h('div.alert.err', other.slice(0, 6).map((i) => h('div', i.text)), other.length > 6 ? h('div', `… 외 ${other.length - 6}건`) : null) : null,
-      h('p.muted', '자동 배치는 감독 횟수(정·부·자습·복도 모두 1회, 조정 포함)가 적은 교사부터 정하고, 횟수가 같으면 정·부·자습·복도를 고르게 섞습니다. 칸을 눌러 감독을 바꾸면 [직접 지정]으로 남고, 자동 배치를 다시 해도 그대로입니다.'));
+      rules.length ? h('details.alert.warn', h('summary', `연속·하루 제한을 넘긴 곳 ${rules.length}건 (사람이 모자라 어쩔 수 없는 경우 포함 — 눌러서 보기)`), rules.map((i) => h('div', i.text))) : null,
+      h('p.muted', '자동 배치는 감독 횟수(정·부·자습·복도 모두 1회, 조정 포함)가 적은 교사부터 정하고, 횟수가 같으면 정·부·자습·복도를 고르게 섞습니다. 칸을 눌러 감독을 바꾸거나, 이름 칸을 다른 칸으로 끌어다 놓아 두 교사를 맞바꿀 수 있습니다. 바꾼 칸은 [직접 지정]으로 남고 자동 배치를 다시 해도 그대로입니다.'));
     const days = [...new Set(c.slots.map((s) => s.dayKey))];
     if (!days.includes(viewDay)) viewDay = days[0];
     const tabs = h('div.rule-row',
@@ -736,12 +882,13 @@
         h('button.chip' + (view === 'sheet' ? '.on' : ''), { onclick: () => { view = 'sheet'; TT.render(); } }, '날짜별 감독표'),
         h('button.chip' + (view === 'hours' ? '.on' : ''), { onclick: () => { view = 'hours'; TT.render(); } }, '교사별 시수표'),
         TT.dPlan(ds).plan ? h('button.chip' + (view === 'map' ? '.on' : ''), { onclick: () => { view = 'map'; TT.render(); } }, '배치도로 보기') : null),
-      h('input#find-name', { placeholder: '이름으로 찾기', value: findName, oninput: (e) => { findName = e.target.value.trim(); TT.render(); } }));
+      h('div.find-box', h('input#find-name', { placeholder: '이름으로 찾기', value: findName, oninput: (e) => { findName = e.target.value.trim(); applyFind(); }, oncompositionend: (e) => { findName = e.target.value.trim(); applyFind(); } }),
+        h('small#find-count.muted', findName ? '' : '')));
     let body;
     if (view === 'sheet') {
       body = h('div.card',
         h('div.chips', days.map((d) => h('button.chip' + (d === viewDay ? '.on' : ''), { onclick: () => { viewDay = d; TT.render(); } }, c.slots.find((s) => s.dayKey === d).dayLabel))),
-        h('p.muted', '감독 칸을 누르면 바꿀 수 있습니다. 진한 테두리는 직접 지정, 빨간 칸은 확인이 필요한 칸입니다.'),
+        h('p.muted', '감독 칸을 누르면 바꾸고, 이름을 다른 칸으로 끌어다 놓으면 두 교사를 맞바꿉니다. 진한 테두리는 직접 지정, 빨간 칸은 확인이 필요한 칸, 주황 칸은 연속·하루 제한을 넘긴 칸입니다.'),
         sheetDay(ds, c, viewDay));
     } else if (view === 'map' && TT.dPlan(ds).plan) {
       if (!c.slots.some((x) => x.key === viewSlot)) viewSlot = c.slots[0].key;
@@ -754,6 +901,7 @@
     } else {
       body = h('div.card', h('p.muted', '정·부·자(습)·복(도). 감독 칸을 누르면 바꾸고, 빈칸을 누르면 그 교시를 감독 불가(×)로 표시합니다 (자동 배치를 다시 하면 반영).'), hoursTable(ds, c));
     }
+    setTimeout(applyFind, 0);
     return h('div.stack', rulesCard(ds, c), top, tabs, body);
   }
 

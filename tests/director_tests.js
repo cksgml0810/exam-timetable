@@ -159,6 +159,24 @@ ds.auto = TT.dAutoAssign(ds, duties);
 r = TT.dResolve(ds, duties);
 eq('별도 고사실은 전담 교사에게 (띄어쓰기 무시)', conv.map((d) => r.assign.get(d.key).tid === ds.teachers[10].id), conv.map(() => true));
 eq('별도 고사실은 시험·자습 교시 모두 감독 자리 (전담 교사가 계속)', conv.length, TT.dSlots(ds).filter((x) => x.byGrade.has(ds.grades[0].id)).length);
+// 전담 2명: 자동이면 정·부 둘 다
+ds.teachers[11].fixed = '보건실';
+duties = TT.dDuties(ds);
+let convD = duties.filter((d) => d.conv);
+eq('전담 2명 → 별도 고사실 정·부 2자리', [convD.filter((d) => d.type === 'main').length, convD.filter((d) => d.type === 'sub').length], [conv.length, conv.length]);
+ds.auto = TT.dAutoAssign(ds, duties);
+r = TT.dResolve(ds, duties);
+eq('전담 2명이 정·부 함께', convD.every((d) => [ds.teachers[10].id, ds.teachers[11].id].includes(r.assign.get(d.key).tid)) && r.issues.filter((i) => i.kind === 'double').length, 0);
+// 감독 1명으로 정하면 두 전담 교사가 번갈아
+ds.rules.convStaff = { 보건실: 1 };
+duties = TT.dDuties(ds);
+convD = duties.filter((d) => d.conv);
+ds.auto = TT.dAutoAssign(ds, duties);
+r = TT.dResolve(ds, duties);
+const byFx = [10, 11].map((k) => convD.filter((d) => r.assign.get(d.key).tid === ds.teachers[k].id).length);
+eq('감독 1명 + 전담 2명 → 정감독만, 번갈아 고르게', [convD.every((d) => d.type === 'main'), byFx[0] + byFx[1] === convD.length, Math.abs(byFx[0] - byFx[1]) <= 1], [true, true, true]);
+ds.rules.convStaff = {};
+ds.teachers[11].fixed = '';
 
 /* ---- 배치 조건: 담임은 1교시 되도록 빼기 ---- */
 ds.teachers.forEach((t, i) => { t.exclude = false; t.max = null; t.adjust = 0; t.homeroom = i % 2 === 0; t.gender = i % 3 === 0 ? '여' : '남'; });
@@ -199,6 +217,41 @@ ds.rules.mixed = {};
 ds.teachers[0].exclude = true;
 ds.auto = TT.dAutoAssign(ds, duties);
 r = TT.dResolve(ds, duties);
+
+/* ---- 연속·하루 제한 ---- */
+{
+  const save = JSON.stringify({ rules: ds.rules, teachers: ds.teachers, manual: ds.manual, off: ds.off });
+  ds.teachers.forEach((t) => { t.exclude = false; t.max = null; t.adjust = 0; t.homeroom = false; t.fixed = ''; });
+  ds.rules.homeroomAvoid = []; ds.rules.mixed = {}; ds.manual = {}; ds.off = {};
+  const D = TT.dDuties(ds);
+  const day1 = slots.filter((x) => x.dayNo === 1).map((x) => x.key);
+  const n1 = D.filter((d) => day1.includes(d.slotKey)).length;
+  const runIssues = () => TT.dResolve(ds, D).issues.filter((i) => i.kind === 'rule');
+  ds.rules.consecMax = 1;
+  ds.auto = TT.dAutoAssign(ds, D);
+  const need = Math.max(0, n1 - ds.teachers.length); // 1일차 두 교시를 다 하는 교사는 이만큼 어쩔 수 없음
+  eq('연속 감독 피하기: 어쩔 수 없는 만큼만 연속', runIssues().length, need);
+  ds.rules.consecMax = 0; ds.rules.dayMax = 1;
+  ds.auto = TT.dAutoAssign(ds, D);
+  eq('하루 최대 1회: 어쩔 수 없는 만큼만 넘김', runIssues().length, need);
+  ds.teachers = ds.teachers.concat(Array.from({ length: 40 }, (_, i) => TT.dNewTeacher('보충' + i)));
+  ds.auto = TT.dAutoAssign(ds, D);
+  eq('교사가 넉넉하면 하루 최대 1회 지킴', runIssues().length, 0);
+  // 직접 바꾸면 경고
+  const two = D.filter((d) => d.slotKey === day1[0]).slice(0, 1).concat(D.filter((d) => d.slotKey === day1[1]).slice(0, 1));
+  const t0 = ds.teachers[0].id;
+  ds.manual = { [two[0].key]: t0, [two[1].key]: t0 };
+  const iss = runIssues().filter((i) => i.tid === t0);
+  eq('직접 넣어 하루 2회가 되면 경고', iss.length === 1 && /하루 최대 1회/.test(iss[0].text), true);
+  // '-' = 직접 비움: 자동 배치가 채우지 않고 미배정 경고도 없음
+  ds.manual = { [two[0].key]: '-' };
+  ds.auto = TT.dAutoAssign(ds, D);
+  const rr = TT.dResolve(ds, D);
+  eq('직접 비운 자리는 비어 있고 경고 없음', [rr.assign.get(two[0].key).tid, rr.assign.get(two[0].key).manual, rr.issues.some((i) => i.key === two[0].key)], [null, true, false]);
+  const back = JSON.parse(save);
+  ds.rules = back.rules; ds.teachers = back.teachers; ds.manual = back.manual; ds.off = back.off;
+  ds.auto = TT.dAutoAssign(ds);
+}
 
 /* ---- 명단 엑셀: 성별·담임 열 ---- */
 {
