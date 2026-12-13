@@ -143,7 +143,7 @@
     let body;
     if (x.kind === 'exam') body = x.sections.map((s) => h('div.rc-line', h('strong', TT.shortName(s.subject)), h('span.muted', ` ${s.label} · ${s.count}명`)));
     else if (x.kind === 'wait') body = h('div.rc-line', h('span.muted', `${x.students[0].id} ~ ${x.students[n - 1].id}`));
-    else if (x.kind === 'conv') body = h('div.rc-line', h('span.muted', [...new Set(x.students.map((s) => TT.shortName(s.subject)))].join(', ')));
+    else if (x.kind === 'conv') body = h('div.rc-line', h('span.muted', [...new Set(x.students.map((s) => (s.subject ? TT.shortName(s.subject) : '자습')))].join(', ')));
     else body = h('div.rc-line', h('span.muted', '사용 안 함'));
     const role = roles[x.room.id] || '';
     const roleSel = x.room.type === 'convenience' ? null : h('select.role', {
@@ -305,6 +305,38 @@
         ' — 3단계 [교실 배치도]에서 연결할 수 있습니다.') : null);
   }
 
+  /** 교차 배치: 반 단위 분반을 자기 반 교실이 아닌 곳에서 시험 */
+  let crossOpen = false;
+  function crossBox(state) {
+    const on = !!state.crossSeat;
+    const toggle = h('label.rule', h('input', { type: 'checkbox', checked: on, onchange: (e) => up((s) => (s.crossSeat = e.target.checked)) }),
+      h('span', '교차 배치 — 반 단위 분반은 자기 반 교실에서 시험 보지 않기 (부정행위 방지)'));
+    if (!on) return h('div.rule-row', toggle);
+    const map = TT.crossRooms(state);
+    const classRooms = state.rooms.filter((r) => r.type === 'class' && r.cls).sort((a, b) => a.cls - b.cls);
+    const used = new Map();
+    map.forEach((rid) => used.set(rid, (used.get(rid) || 0) + 1));
+    const manual = state.crossMap || {};
+    const setCross = (cls, rid) => up((s) => { s.crossMap = { ...(s.crossMap || {}) }; if (rid) s.crossMap[cls] = rid; else delete s.crossMap[cls]; });
+    const rows = classRooms.map((r) => {
+      const rid = map.get(+r.cls);
+      const bad = rid === r.id || used.get(rid) > 1;
+      return h('tr' + (bad ? '.row-warn' : ''),
+        h('td', h('strong', `${r.cls}반`)),
+        h('td', '→'),
+        h('td', h('select', { onchange: (e) => setCross(r.cls, e.target.value) },
+          state.rooms.filter((x) => x.type !== 'convenience').map((x) => h('option', { value: x.id, selected: x.id === rid }, x.name + (x.id === r.id ? ' (자기 반)' : ''))))),
+        h('td', rid === r.id ? h('span.badge.err', '자기 반 교실') : used.get(rid) > 1 ? h('span.badge.warn', '다른 반과 겹침') : manual[r.cls] ? h('span.badge.warn', '직접 지정') : h('span.muted', '자동')));
+    });
+    return h('div.cross-box',
+      h('div.rule-row', toggle,
+        Object.keys(manual).length ? h('button.btn.ghost', { onclick: () => up((s) => (s.crossMap = {})) }, '자동(한 칸씩 밀기)으로') : null),
+      h('details', { open: crossOpen || null, ontoggle: (e) => (crossOpen = e.target.open) },
+        h('summary', `반별 시험 교실 보기 (${classRooms.map((r) => `${r.cls}반→${state.rooms.find((x) => x.id === map.get(+r.cls))?.name}`).slice(0, 4).join(', ')} …)`),
+        h('p.muted', '반 전체가 듣는 과목(반 단위 분반)은 아래 교실에서 시험을 봅니다. 선택 과목처럼 여러 반이 섞인 분반에는 쓰지 않습니다. 자습은 그대로입니다.'),
+        h('table.tbl.cross-tbl', h('tbody', rows))));
+  }
+
   function render(state, idx) {
     const pl = TT.placeAll(state, idx);
     if (!pl.slots.length) {
@@ -333,7 +365,8 @@
             h('option', { value: 'even', selected: !state.waitMode || state.waitMode === 'even' }, '학번순으로 모든 자습실에 고르게'),
             h('option', { value: 'fewest', selected: state.waitMode === 'fewest' }, '자습실 수를 가장 적게 (감독 줄이기)'),
             h('option', { value: 'own', selected: state.waitMode === 'own' }, '자기 반 교실이 비어 있으면 그대로'))),
-        h('span.muted', '자습실로 쓸 방은 3단계에서 [자습 사용]으로 정합니다.')));
+        h('span.muted', '자습실로 쓸 방은 3단계에서 [자습 사용]으로 정합니다.')),
+      crossBox(state));
 
     const tabs = h('div.slot-tabs', pl.slots.map((s) => h('button.slot-tab' + (s.key === selKey ? '.on' : ''), {
       onclick: () => { selKey = s.key; TT.render(); },

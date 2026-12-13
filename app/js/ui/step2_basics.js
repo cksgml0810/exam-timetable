@@ -21,7 +21,7 @@
       h('div.form-row',
         field('학년도', m.year, (v) => up((s) => (s.meta.year = v)), { id: 'f-year', style: { width: '90px' } }),
         field('학기', m.semester, (v) => up((s) => (s.meta.semester = v)), { id: 'f-sem', style: { width: '60px' } }),
-        field('학년', m.grade, (v) => up((s) => (s.meta.grade = v)), { id: 'f-grade', style: { width: '60px' } }),
+        h('label.field', h('span', '학년'), h('input', { value: m.grade, disabled: true, title: '학년은 왼쪽 위 학년 단추로 바꿉니다', style: { width: '60px' } })),
         field('고사명', m.examName, (v) => up((s) => (s.meta.examName = v)), { id: 'f-exam', style: { width: '200px' } })));
 
     const periodsCard = h('div.card',
@@ -73,7 +73,11 @@
               },
             }, '×')))))));
 
-    return h('div.grid-2', h('div.stack', metaCard, periodsCard), daysCard);
+    const others = TT.GRADES.filter((g) => g !== TT.store.grade && TT.store.peek(g));
+    const common = h('div.alert.info', h('strong', '기초 정보는 1·2·3학년 공통입니다. '),
+      '학년도·학기·고사명·시험 일자·교시를 여기서 바꾸면 다른 학년에도 똑같이 바뀝니다 (확정한 학년은 그대로).',
+      others.length ? h('span.muted', ` 지금 함께 바뀌는 학년: ${others.filter((g) => !TT.store.peek(g).fixed).map((g) => g + '학년').join(', ') || '없음'}`) : null);
+    return h('div.stack', common, h('div.grid-2', h('div.stack', metaCard, periodsCard), daysCard));
   }
 
   TT.registerStep({

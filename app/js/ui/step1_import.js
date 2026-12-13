@@ -6,10 +6,14 @@
   async function importFile(file) {
     try {
       const parsed = TT.parseWorkbook(new Uint8Array(await file.arrayBuffer()));
-      const s = TT.store.state;
-      if (s.data && !confirm('이미 불러온 데이터가 있습니다. 새 파일로 바꾸면 평가과목·시간표가 초기화됩니다. 계속할까요?')) return;
+      // 파일의 학년이 지금 고른 학년과 다르면 그 학년 칸으로 옮겨서 불러옴
+      const fg = String(parsed.meta.grade || '');
+      const moved = TT.GRADES.includes(fg) && fg !== TT.store.grade;
+      const target = moved ? TT.store.peek(fg) : TT.store.state;
+      if (target?.data && !confirm(`${moved ? fg : TT.store.grade}학년에 이미 불러온 데이터가 있습니다. 새 파일로 바꾸면 평가과목·시간표가 초기화됩니다. 계속할까요?`)) return;
+      if (moved) TT.store.switchGrade(fg);
       TT.store.update((st) => TT.applyImport(st, parsed, file.name));
-      TT.toast(`학생 ${parsed.students.length}명, 분반 ${parsed.sections.length}개를 불러왔습니다.`, 'ok');
+      TT.toast(`${moved ? `${fg}학년 파일이라 ${fg}학년 칸으로 옮겨 ` : ''}학생 ${parsed.students.length}명, 분반 ${parsed.sections.length}개를 불러왔습니다.`, 'ok');
       if (parsed.warnings.length) console.warn(parsed.warnings);
     } catch (e) {
       TT.toast(e.message, 'err');

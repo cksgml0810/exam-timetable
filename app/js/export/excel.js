@@ -109,7 +109,7 @@
     const usageText = (x) => {
       if (x.kind === 'exam') return [...new Set(x.sections.map((s) => short(s.subject)))].join('\n');
       if (x.kind === 'wait') return '자습';
-      if (x.kind === 'conv') return '편의반';
+      if (x.kind === 'conv') return x.students.some((st) => st.subject) ? '편의반' : '편의반(자습)';
       return '';
     };
     const pick = (sl, room) => (!only.slotKey || sl.key === only.slotKey) && (!only.roomId || room.id === only.roomId);
@@ -207,7 +207,7 @@
       const kind = x.kind === 'wait' ? '자습실' : x.kind === 'conv' ? '편의반' : '고사실';
       r = title(ws, r, `${kind} 명렬표 — ${x.room.name}`, 6, ctx.examTitle);
       ws.mergeCells(r, 1, r, 6);
-      const subj = x.kind === 'exam' ? x.sections.map((s) => `${short(s.subject)}(${s.label} ${s.count}명)`).join(', ') : x.kind === 'wait' ? '자습(미응시)' : '편의반 응시';
+      const subj = x.kind === 'exam' ? x.sections.map((s) => `${short(s.subject)}(${s.label} ${s.count}명)`).join(', ') : x.kind === 'wait' ? '자습(미응시)' : `편의반 (${[...new Set(x.students.map((st) => (st.subject ? short(st.subject) : '자습')))].join(', ')})`;
       cell(ws, r, 1, `${ctx.slotTitle(sl)}  ${ctx.period(sl.periodId).time || ''}   |   ${subj}   |   ${x.students.length}명 / 최대 ${x.room.cap}명`, { bold: true, align: 'left', fill: x.kind === 'wait' ? C.wait : C.head });
       ws.getRow(r).height = 24;
       r++;
@@ -464,7 +464,7 @@
       for (const x of sl.rooms) {
         if (x.kind !== 'exam' && x.kind !== 'conv') continue;
         const groups = x.kind === 'conv'
-          ? [...new Set(x.students.map((s) => s.subject))].map((sub) => ({ subject: sub, label: '편의반', count: x.students.filter((s) => s.subject === sub).length }))
+          ? [...new Set(x.students.map((s) => s.subject).filter(Boolean))].map((sub) => ({ subject: sub, label: '편의반', count: x.students.filter((s) => s.subject === sub).length }))
           : x.sections;
         for (const g of groups) {
           [n++, TT.dayLabel(state, sl.dayId), ctx.period(sl.periodId).name, ctx.period(sl.periodId).time || '', short(g.subject), x.room.name, g.label, g.count]
