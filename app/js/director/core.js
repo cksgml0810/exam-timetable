@@ -30,6 +30,10 @@
     auto: {}, // 감독key → 교사id : 자동 배치 결과
     manual: {}, // 감독key → 교사id : 직접 지정
     settings: { waitMax: 3, hallSize: 5, entryMin: 20 },
+    rules: {
+      homeroomAvoid: [], // 담임 교사가 되도록 감독하지 않을 교시 이름 (예: ['1교시'])
+      mixed: {}, // '교시key|학년id' → true : 정·부 감독을 반드시 남녀로
+    },
     seed: 1,
     floorPlan: null, // { fileName, floors } : 평가 총괄이 올린 교실 배치도 (없으면 학년 담당이 올린 것)
     planLinks: {}, // 학년id → { 고사실id: 배치도 칸 key | '-' } : 직접 연결
@@ -39,6 +43,8 @@
     const d = TT.dDefault();
     for (const k of Object.keys(d)) if (s[k] === undefined) s[k] = d[k];
     s.settings = { ...d.settings, ...(s.settings || {}) };
+    s.rules = { ...d.rules, ...(s.rules || {}) };
+    for (const t of s.teachers) { if (t.gender === undefined) t.gender = ''; if (t.homeroom === undefined) t.homeroom = false; }
     for (const g of s.grades) if (g.project) TT.migrate(g.project);
     return s;
   };
@@ -55,13 +61,22 @@
         const nc = row.findIndex((v) => v === '이름' || v === '성명' || v === '교사명');
         if (nc < 0) continue;
         const noteCol = row.findIndex((v) => /기타|비고/.test(v));
+        const genderCol = row.findIndex((v) => /^성별$/.test(v));
+        const hrCol = row.findIndex((v) => /^(담임|담임여부|담임반|학급)$/.test(v));
         const list = [];
         const seen = new Set();
         for (const rr of rows.slice(r + 1)) {
           const nm = String(rr[nc] || '').trim();
           if (!nm || /^\d+$/.test(nm) || /합계|계$/.test(nm) || seen.has(nm)) continue;
           seen.add(nm);
-          list.push({ name: nm, note: noteCol >= 0 ? String(rr[noteCol] || '').trim() : '' });
+          const note = noteCol >= 0 ? String(rr[noteCol] || '').trim() : '';
+          const gv = genderCol >= 0 ? String(rr[genderCol] || '').trim() : '';
+          const hv = hrCol >= 0 ? String(rr[hrCol] || '').trim() : '';
+          list.push({
+            name: nm, note,
+            gender: /^(남|남자|M|male)$/i.test(gv) ? '남' : /^(여|여자|F|female)$/i.test(gv) ? '여' : '',
+            homeroom: hrCol >= 0 ? !!hv && !/^(x|n|no|아니오|-|0)$/i.test(hv) : /담임/.test(note),
+          });
         }
         if (!best || list.length >= best.list.length) best = { sheet: name, list };
         break;
@@ -71,7 +86,15 @@
     return best;
   };
 
-  TT.dNewTeacher = (name, note = '') => ({ id: TT.uid('t'), name, note, exclude: false, adjust: 0, max: null, fixed: '' });
+  TT.dNewTeacher = (name, note = '', extra = {}) => ({ id: TT.uid('t'), name, note, exclude: false, adjust: 0, max: null, fixed: '', gender: extra.gender || '', homeroom: !!extra.homeroom });
+
+  /* ---------- 배치 조건 ---------- */
+  /** 이 감독 자리가 '남녀 정·부' 조건인지 */
+  TT.dMixed = (ds, d) => (d.type === 'main' || d.type === 'sub') && !d.conv && !!ds.rules.mixed[`${d.slotKey}|${d.gradeId}`];
+  /** 같은 시험실의 짝 (정 ↔ 부) */
+  TT.dPartnerKey = (d) => (d.type === 'main' ? d.key.replace('|main|', '|sub|') : d.key.replace('|sub|', '|main|'));
+  /** 담임 교사가 피할 교시인지 */
+  TT.dAvoidHR = (ds, t, slotKey) => !!t.homeroom && ds.rules.homeroomAvoid.includes(slotKey.split('|').pop());
 
   /* ---------- 학년 프로젝트 → 교시별 배치 ---------- */
   const placeCache = new WeakMap();
@@ -292,14 +315,28 @@
       const can = (t) => !(ds.off[t.id] || {})[sk] && !(busy.get(sk) || new Set()).has(t.id) && (t.max == null || t.max === '' || done.get(t.id) < +t.max);
       for (const d of list) {
         let pick = null;
+        const mixed = TT.dMixed(ds, d);
+        let need = null; // 남녀 조건: 짝이 이미 정해졌으면 반대 성별
+        if (mixed) {
+          const pk = TT.dPartnerKey(d);
+          const ptid = out[pk] || (valid.has(ds.manual[pk]) ? ds.manual[pk] : null);
+          const pg = ptid ? ds.teachers.find((t) => t.id === ptid)?.gender : '';
+          need = pg === '남' ? '여' : pg === '여' ? '남' : ptid ? null : 'any';
+        }
         if (d.conv) {
           const nm = norm(convName(ds, d));
           pick = teachers.find((t) => t.fixed && norm(t.fixed) === nm && can(t)) || null;
         }
         if (!pick) {
-          const cands = teachers.filter(can);
+          let cands = teachers.filter(can);
+          if (need) {
+            const ok = cands.filter((t) => (need === 'any' ? !!t.gender : t.gender === need));
+            if (ok.length) cands = ok;
+          }
+          const avoid = (t) => (TT.dAvoidHR(ds, t, sk) ? 1 : 0);
           const prevBusy = (t) => (prevKey && busy.get(prevKey)?.has(t.id) ? 1 : 0);
-          cands.sort((a, b) => total.get(a.id) - total.get(b.id)
+          cands.sort((a, b) => avoid(a) - avoid(b)
+            || total.get(a.id) - total.get(b.id)
             || lack(a.id, d.type) - lack(b.id, d.type)
             || (byDay.get(a.id)[d.dayKey] || 0) - (byDay.get(b.id)[d.dayKey] || 0)
             || prevBusy(a) - prevBusy(b)
@@ -333,6 +370,12 @@
       seen.set(k, d.key);
       if (t.exclude) issues.push({ key: d.key, kind: 'exclude', text: `${t.name}: 감독 제외 교사` });
       if ((ds.off[tid] || {})[d.slotKey]) issues.push({ key: d.key, kind: 'off', text: `${t.name}: 감독할 수 없는 교시` });
+      if (d.type === 'sub' && TT.dMixed(ds, d)) {
+        const m = assign.get(TT.dPartnerKey(d))?.tid;
+        const mt = m && valid.get(m);
+        if (mt && (!mt.gender || !t.gender)) issues.push({ key: d.key, kind: 'gender', text: `${d.label}: 남녀 정·부 감독 — 성별을 모르는 교사 (${[mt, t].filter((x) => !x.gender).map((x) => x.name).join(', ')})` });
+        else if (mt && mt.gender === t.gender) issues.push({ key: d.key, kind: 'gender', text: `${d.label}: 남녀 정·부 감독이어야 하는데 정·부가 모두 ${t.gender}교사 (${mt.name}, ${t.name})` });
+      }
     }
     return { assign, issues };
   };

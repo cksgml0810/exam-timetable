@@ -500,3 +500,13 @@ fieldset.lock-fs .card { background: #fcfcfd; }
 .steps .lock-mark + .dot { margin-left: 4px; }
 .grade-switch .gs-lock { font-size: 10px; margin-left: 2px; }
 .fix-card { border: 1px solid #fed7aa; background: #fffbf5; }
+.tg { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 0 5px; border-radius: 4px; margin-left: 4px; vertical-align: 1px; }
+.tg.m { background: #dbeafe; color: #1e40af; }
+.tg.f { background: #fce7f3; color: #9d174d; }
+.tg.hr { background: #fef3c7; color: #92400e; }
+.pick-item.warn { border-color: #fcd34d; }
+.pick-item .pk-warn { color: var(--warn) !important; }
+.teacher-tbl select.unset { color: var(--muted); }
+.rules-tbl td, .rules-tbl th { text-align: center; }
+.rules-tbl td:first-child, .rules-tbl th:first-child { text-align: left; }
+.rules-tbl td.on { background: #fdf2f8; }

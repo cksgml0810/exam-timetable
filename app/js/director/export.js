@@ -226,7 +226,7 @@
       put(ws, r, cSum + 4, { formula: `SUM(${L(cSum)}${r}:${L(cSum + 3)}${r})`, result: st.total }, { bold: true });
       put(ws, r, cSum + 5, +t.adjust || null);
       put(ws, r, cSum + 6, { formula: `${L(cSum + 4)}${r}+N(${L(cSum + 5)}${r})`, result: st.total + (+t.adjust || 0) }, { bold: true });
-      put(ws, r, cSum + 7, [t.exclude ? '감독 제외' : '', t.fixed ? `${t.fixed} 전담` : '', t.max != null && t.max !== '' ? `최대 ${t.max}회` : '', t.note || ''].filter(Boolean).join(', '), { align: 'left', size: 9 });
+      put(ws, r, cSum + 7, [t.exclude ? '감독 제외' : '', t.homeroom ? '담임' : '', t.fixed ? `${t.fixed} 전담` : '', t.max != null && t.max !== '' ? `최대 ${t.max}회` : '', t.note || ''].filter(Boolean).join(', '), { align: 'left', size: 9 });
       if (t.exclude) for (let c = 1; c <= cSum + 7; c++) ws.getCell(r, c).font = { name: '맑은 고딕', size: 9, color: { argb: 'FF9CA3AF' } };
       r++;
     });

@@ -159,6 +159,57 @@ ds.auto = TT.dAutoAssign(ds, duties);
 r = TT.dResolve(ds, duties);
 eq('별도 고사실은 전담 교사에게 (띄어쓰기 무시)', conv.map((d) => r.assign.get(d.key).tid === ds.teachers[10].id), conv.map(() => true));
 
+/* ---- 배치 조건: 담임은 1교시 되도록 빼기 ---- */
+ds.teachers.forEach((t, i) => { t.exclude = false; t.max = null; t.adjust = 0; t.homeroom = i % 2 === 0; t.gender = i % 3 === 0 ? '여' : '남'; });
+ds.off = {};
+ds.rules.homeroomAvoid = ['1교시'];
+duties = TT.dDuties(ds);
+ds.auto = TT.dAutoAssign(ds, duties);
+r = TT.dResolve(ds, duties);
+const tById = new Map(ds.teachers.map((t) => [t.id, t]));
+const nonHr = ds.teachers.filter((t) => !t.homeroom).length;
+const hrCheck = slots.filter((x) => x.period === '1교시').map((x) => {
+  const list = duties.filter((d) => d.slotKey === x.key && !d.conv); // 별도 고사실 전담은 담임이어도 그대로
+  return [list.filter((d) => tById.get(r.assign.get(d.key).tid).homeroom).length, Math.max(0, list.length - nonHr)];
+});
+eq(`1교시: 담임은 비담임(${nonHr}명)으로 모자랄 때만 (담임 수, 꼭 필요한 수)`, hrCheck.map((x) => x[0]), hrCheck.map((x) => x[1]));
+st = TT.dStats(ds, duties, r.assign);
+const tot = ds.teachers.map((t) => st.get(t.id).total);
+eq('담임 조건이 있어도 총 횟수 차이 ≤ 1', Math.max(...tot) - Math.min(...tot) <= 1, true);
+ds.rules.homeroomAvoid = [];
+
+/* ---- 배치 조건: 남녀 정·부 감독 ---- */
+const mixSlot = slots[0];
+ds.rules.mixed = { [`${mixSlot.key}|ga`]: true, [`${mixSlot.key}|gb`]: true };
+ds.auto = TT.dAutoAssign(ds, duties);
+r = TT.dResolve(ds, duties);
+const pairs = duties.filter((d) => d.slotKey === mixSlot.key && d.type === 'main' && !d.conv);
+const gOf = (k) => tById.get(r.assign.get(k).tid).gender;
+eq(`남녀 정·부 (${pairs.length}개 시험실 모두)`, pairs.every((d) => gOf(d.key) !== gOf(TT.dPartnerKey(d))), true);
+eq('남녀 조건 문제 없음', r.issues.filter((i) => i.kind === 'gender').length, 0);
+const others = duties.filter((d) => d.slotKey !== mixSlot.key && d.type === 'main' && !d.conv);
+eq('조건 없는 교시는 같은 성별도 가능 (정·부 모두 남자인 방이 있음)', others.some((d) => gOf(d.key) === '남' && gOf(TT.dPartnerKey(d)) === '남'), true);
+const pd = pairs[0];
+const busyNow = new Set(duties.filter((d) => d.slotKey === mixSlot.key).map((d) => r.assign.get(d.key).tid));
+ds.manual[TT.dPartnerKey(pd)] = ds.teachers.find((t) => t.gender === gOf(pd.key) && !busyNow.has(t.id)).id;
+eq('직접 같은 성별로 바꾸면 확인 표시', TT.dResolve(ds, duties).issues.some((i) => i.kind === 'gender'), true);
+ds.manual = {};
+ds.rules.mixed = {};
+ds.teachers[0].exclude = true;
+ds.auto = TT.dAutoAssign(ds, duties);
+r = TT.dResolve(ds, duties);
+
+/* ---- 명단 엑셀: 성별·담임 열 ---- */
+{
+  const wbT = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wbT, XLSX.utils.aoa_to_sheet([['순번', '이름', '성별', '담임', '비고'], [1, '가교사', '남', '1-3', ''], [2, '나교사', '여', '', '강사'], [3, '다교사', 'F', 'O', '']]), 's');
+  const res = TT.dParseTeachers(new Uint8Array(XLSX.write(wbT, { type: 'buffer', bookType: 'xlsx' })), XLSX);
+  eq('명단의 성별·담임 열 읽기', res.list.map((x) => [x.name, x.gender, x.homeroom]), [['가교사', '남', true], ['나교사', '여', false], ['다교사', '여', true]]);
+  const wbN = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wbN, XLSX.utils.aoa_to_sheet([['이름', '기타 사항'], ['라교사', '2학년 담임'], ['마교사', '평가본부']]), 's');
+  eq('담임 열이 없으면 비고의 "담임"으로', TT.dParseTeachers(new Uint8Array(XLSX.write(wbN, { type: 'buffer', bookType: 'xlsx' })), XLSX).list.map((x) => x.homeroom), [true, false]);
+}
+
 /* ---- 엑셀 ---- */
 ds.title = '2027학년도 1학기 기말고사';
 const wb = TT.dBuildWorkbook(ds, ExcelJS);

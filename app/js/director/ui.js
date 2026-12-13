@@ -87,7 +87,7 @@
         const old = new Map(s.teachers.map((t) => [t.name, t]));
         s.teachers = list.map((x) => {
           const t = old.get(x.name);
-          return t ? { ...t, note: x.note || t.note } : TT.dNewTeacher(x.name, x.note);
+          return t ? { ...t, note: x.note || t.note, gender: x.gender || t.gender, homeroom: x.homeroom || t.homeroom } : TT.dNewTeacher(x.name, x.note, x);
         });
       });
       TT.toast(`교사 ${list.length}명을 불러왔습니다 ('${sheet}' 시트).`, 'ok');
@@ -107,6 +107,9 @@
       h('td.muted', i + 1),
       h('td', h('input', { value: t.name, style: { width: '90px' }, onchange: (e) => setT(i, 'name', e.target.value.trim()) })),
       h('td.center', h('input', { type: 'checkbox', checked: t.exclude, onchange: (e) => setT(i, 'exclude', e.target.checked) })),
+      h('td', h('select', { class: t.gender ? '' : 'unset', onchange: (e) => setT(i, 'gender', e.target.value) },
+        ['', '남', '여'].map((v) => h('option', { value: v, selected: (t.gender || '') === v }, v || '-')))),
+      h('td.center', h('input', { type: 'checkbox', checked: !!t.homeroom, title: '담임 교사', onchange: (e) => setT(i, 'homeroom', e.target.checked) })),
       h('td', h('input.cap-input', { type: 'number', value: t.adjust || 0, title: '이월·혜택: +1이면 이미 1회 한 것으로 쳐서 이번에 1회 덜 배정, −1이면 1회 더', onchange: (e) => setT(i, 'adjust', +e.target.value || 0) })),
       h('td', h('input.cap-input', { type: 'number', min: 0, value: t.max ?? '', placeholder: '-', title: '이번 시험 최대 감독 횟수 (비우면 제한 없음)', onchange: (e) => setT(i, 'max', e.target.value === '' ? null : +e.target.value) })),
       h('td', h('select', { onchange: (e) => setT(i, 'fixed', e.target.value) },
@@ -117,7 +120,7 @@
     return h('div.stack',
       h('div.card',
         h('h3', '교사 명단 불러오기'),
-        dropzone('감독 시수표나 교사 명단 엑셀을 끌어다 놓거나 클릭하세요', "'이름' 열과 '기타/비고' 열을 읽습니다. 시트가 여럿이면 명단이 가장 긴(같으면 뒤쪽) 시트를 씁니다.", '.xlsx,.xls,.xlsm', false, (f) => importTeachers(f[0])),
+        dropzone('감독 시수표나 교사 명단 엑셀을 끌어다 놓거나 클릭하세요', "'이름'·'기타/비고' 열과 (있으면) '성별'·'담임' 열을 읽습니다. 시트가 여럿이면 명단이 가장 긴(같으면 뒤쪽) 시트를 씁니다.", '.xlsx,.xls,.xlsm', false, (f) => importTeachers(f[0])),
         h('div.rule-row', paste, h('button.btn', {
           onclick: () => {
             const names = paste.value.split(/\n|,|\t/).map((x) => x.trim()).filter(Boolean);
@@ -126,15 +129,17 @@
           },
         }, '추가'))),
       h('div.card',
-        h('div.card-head', h('div', h('h3', `교사 ${ds.teachers.length}명`), h('p.muted', `감독 가능 ${active}명 · 감독 제외 ${ds.teachers.length - active}명`))),
+        h('div.card-head', h('div', h('h3', `교사 ${ds.teachers.length}명`), h('p.muted', `감독 가능 ${active}명 · 감독 제외 ${ds.teachers.length - active}명 · 남 ${ds.teachers.filter((t) => t.gender === '남').length} · 여 ${ds.teachers.filter((t) => t.gender === '여').length} · 성별 모름 ${ds.teachers.filter((t) => !t.gender).length} · 담임 ${ds.teachers.filter((t) => t.homeroom).length}`))),
         h('div.help',
           h('p', h('strong', '감독 제외'), ' — 이번 시험에 감독하지 않는 교사 (예: 시험 없는 학년 담임, 평가본부, 영양교사).'),
           h('p', h('strong', '조정'), ' — 이월·혜택. +1이면 이미 1회 한 것으로 쳐서 이번에 1회 덜, −1이면 1회 더 배정합니다.'),
-          h('p', h('strong', '최대'), ' — 이번 시험 최대 감독 횟수 (예: 강사·순회교사 3회). 비우면 제한 없음.'),
+          h('p', h('strong', '성별'), " — [4 감독 배치]에서 '남녀 정·부 감독' 조건을 쓸 때 필요합니다. 명단 엑셀에 '성별' 열(남/여)이 있으면 자동으로 읽습니다."),
+          h('p', h('strong', '담임'), " — '담임은 1교시 감독 되도록 빼기' 같은 조건에 씁니다. 명단 엑셀의 '담임' 열이나 비고의 '담임' 글자로 자동 표시합니다."),
+          h('p', h('strong', '최대'), ' — 이번 시험 최대 감독 횟수 (예: 강사·순회교사 3회, 부장 4회). 비우면 제한 없음.'),
           h('p', h('strong', '별도 고사실 전담'), ' — 특수·보건교사처럼 편의반 고사실(통합교육반, 진로활동실 등)의 정감독을 맡는 교사. 학년 배치를 불러오면 고를 수 있습니다.'),
           h('p', h('strong', '감독할 수 없는 교시'), '는 [4 감독 배치 → 교사별 시수표]에서 빈칸을 눌러 표시합니다.')),
         ds.teachers.length ? h('div.table-scroll', h('table.tbl.teacher-tbl',
-          h('thead', h('tr', h('th', '#'), h('th', '이름'), h('th.center', '감독 제외'), h('th', '조정'), h('th', '최대'), h('th', '별도 고사실 전담'), h('th', '비고'), h('th', ''))),
+          h('thead', h('tr', h('th', '#'), h('th', '이름'), h('th.center', '감독 제외'), h('th', '성별'), h('th.center', '담임'), h('th', '조정'), h('th', '최대'), h('th', '별도 고사실 전담'), h('th', '비고'), h('th', ''))),
           h('tbody', rows))) : h('p.muted', '아직 교사가 없습니다.')));
   }
 
@@ -478,19 +483,29 @@
     const cur = c.assign.get(d.key);
     const busyAt = new Map(); // 교사id → 그 교시 다른 감독
     c.duties.filter((x) => x.slotKey === d.slotKey && x.key !== d.key).forEach((x) => { const t = c.assign.get(x.key)?.tid; if (t) busyAt.set(t, x); });
+    const mixed = TT.dMixed(ds, d);
+    const partner = mixed ? c.assign.get(TT.dPartnerKey(d))?.tid : null;
+    const pt = partner && ds.teachers.find((t) => t.id === partner);
+    const warnOf = (t) => [
+      mixed && pt && pt.id !== t.id && pt.gender && t.gender === pt.gender ? `${d.type === 'main' ? '부' : '정'}감독(${pt.name})과 같은 성별` : '',
+      mixed && !t.gender ? '성별 모름' : '',
+      TT.dAvoidHR(ds, t, d.slotKey) ? '담임 — 피할 교시' : '',
+    ].filter(Boolean).join(' · ');
     const list = ds.teachers.map((t) => {
       const st = c.stats.get(t.id);
       const why = t.exclude ? '감독 제외' : (ds.off[t.id] || {})[d.slotKey] ? '불가 교시' : busyAt.has(t.id) ? `이 교시 ${TT.DUTY_TYPES[busyAt.get(t.id).type]} ${busyAt.get(t.id).label}` : (t.max != null && t.max !== '' && st.total >= +t.max) ? `최대 ${t.max}회` : '';
-      return { t, st, why, score: st.total + (+t.adjust || 0) };
-    }).sort((a, b) => (a.why ? 1 : 0) - (b.why ? 1 : 0) || a.score - b.score || a.st[d.type] - b.st[d.type] || a.t.name.localeCompare(b.t.name, 'ko'));
+      return { t, st, why, score: st.total + (+t.adjust || 0), warn: warnOf(t) };
+    }).sort((a, b) => (a.why ? 1 : 0) - (b.why ? 1 : 0) || (a.warn ? 1 : 0) - (b.warn ? 1 : 0) || a.score - b.score || a.st[d.type] - b.st[d.type] || a.t.name.localeCompare(b.t.name, 'ko'));
     let close;
     const set = (tid) => { up((s) => { s.manual = { ...s.manual }; if (tid) s.manual[d.key] = tid; else delete s.manual[d.key]; }); close(); };
     const g = gradeOf(ds, d.gradeId);
     const body = h('div.stack',
       h('p.muted', `${g.grade}학년 · ${TT.DUTY_TYPES[d.type]}${d.type === 'main' || d.type === 'sub' ? '감독' : ' 감독'} · ${d.label} — 지금: ${cur?.tid ? name(cur.tid) : '없음'}${cur?.manual ? ' (직접 지정)' : ''}`),
+      mixed ? h('div.alert.info', `남녀 정·부 감독 교시입니다.${pt ? ` ${d.type === 'main' ? '부' : '정'}감독: ${pt.name}(${pt.gender || '성별 모름'}) → ${pt.gender === '남' ? '여' : pt.gender === '여' ? '남' : '반대 성별'} 교사를 고르세요.` : ''}`) : null,
       cur?.manual ? h('button.btn', { onclick: () => set(null) }, '자동 배치 결과로 되돌리기') : null,
-      h('div.pick-list', list.map(({ t, st, why, score }) => h('button.pick-item' + (why ? '.busy' : '') + (cur?.tid === t.id ? '.on' : ''), { onclick: () => set(t.id) },
-        h('strong', t.name),
+      h('div.pick-list', list.map(({ t, st, why, score, warn }) => h('button.pick-item' + (why ? '.busy' : '') + (warn && !why ? '.warn' : '') + (cur?.tid === t.id ? '.on' : ''), { onclick: () => set(t.id) },
+        h('strong', t.name, t.gender ? h('span.tg.' + (t.gender === '남' ? 'm' : 'f'), t.gender) : null, t.homeroom ? h('span.tg.hr', '담임') : null),
+        warn && !why ? h('small.pk-warn', warn) : null,
         h('span', `${score}회${t.adjust ? ` (조정 ${t.adjust > 0 ? '+' : ''}${t.adjust})` : ''}`), h('small', `정${st.main} 부${st.sub} 자습${st.wait} 복도${st.hall}`),
         why ? h('small', why) : null))));
     close = TT.modal(`감독 바꾸기 — ${d.label}`, body, { wide: true });
@@ -647,6 +662,44 @@
     return h('div.table-scroll', h('table.tbl.hours-tbl', h('thead', head1, head2), h('tbody', rows, need)));
   }
 
+  /** 배치 조건: 담임 피할 교시, 남녀 정·부 감독 교시 */
+  function rulesCard(ds, c) {
+    const R = ds.rules;
+    const setR = (fn) => up((st) => { st.rules = { ...st.rules }; fn(st.rules); });
+    const periods = [...new Set(c.slots.map((s) => s.period))];
+    const hr = ds.teachers.filter((t) => t.homeroom && !t.exclude).length;
+    const genders = { 남: 0, 여: 0, '': 0 };
+    ds.teachers.filter((t) => !t.exclude).forEach((t) => genders[t.gender || '']++);
+    const grades = ds.grades;
+    const hasExam = (s, g) => (s.byGrade.get(g.id)?.rooms || []).some((x) => x.kind === 'exam');
+    const mk = (s, g) => `${s.key}|${g.id}`;
+    const mixedN = Object.values(R.mixed).filter(Boolean).length;
+    const toggleAll = (on, pred) => setR((r) => { r.mixed = { ...r.mixed }; c.slots.forEach((s) => grades.forEach((g) => { if (hasExam(s, g) && pred(s, g)) { if (on) r.mixed[mk(s, g)] = true; else delete r.mixed[mk(s, g)]; } })); });
+    const table = h('table.tbl.rules-tbl',
+      h('thead', h('tr', h('th', '교시'), grades.map((g) => h('th', h('label.check', { style: { justifyContent: 'center' } },
+        h('input', { type: 'checkbox', checked: c.slots.filter((s) => hasExam(s, g)).every((s) => R.mixed[mk(s, g)]), onchange: (e) => toggleAll(e.target.checked, (s, gg) => gg === g) }),
+        `${g.grade}학년`))))),
+      h('tbody', c.slots.map((s) => h('tr',
+        h('td', `${s.dayLabel} ${s.period}`),
+        grades.map((g) => (hasExam(s, g)
+          ? h('td' + (R.mixed[mk(s, g)] ? '.on' : ''), h('input', { type: 'checkbox', checked: !!R.mixed[mk(s, g)], title: `${s.dayLabel} ${s.period} ${g.grade}학년 시험실 정·부를 남녀로`, onchange: (e) => setR((r) => { r.mixed = { ...r.mixed }; if (e.target.checked) r.mixed[mk(s, g)] = true; else delete r.mixed[mk(s, g)]; }) }))
+          : h('td.muted', '-')))))));
+    return h('div.card',
+      h('h3', '배치 조건'),
+      h('div.rule-row',
+        h('span', h('strong', '담임 교사'), ` (${hr}명)는 이 교시 감독에서 되도록 빼기:`),
+        periods.map((p) => h('label.check', h('input', { type: 'checkbox', checked: R.homeroomAvoid.includes(p), onchange: (e) => setR((r) => { r.homeroomAvoid = e.target.checked ? [...r.homeroomAvoid, p] : r.homeroomAvoid.filter((x) => x !== p); }) }), p)),
+        hr ? null : h('small.muted', '— [1 교사 명단]에서 담임을 표시하세요.')),
+      h('p.muted', '담임 교사는 그 교시에 다른 교사로 채울 수 없을 때만 들어갑니다. 교사마다 최대 횟수(예: 4회)·감독 제외는 [1 교사 명단]에서, 감독할 수 없는 교시는 아래 [교사별 시수표]에서 빈칸을 눌러 정합니다.'),
+      h('details', { open: mixedN ? true : null },
+        h('summary', h('strong', '남녀 정·부 감독'), ` — 체크한 교시·학년의 시험실은 정감독·부감독을 반드시 남녀 한 명씩 (${mixedN ? mixedN + '곳 사용 중' : '사용 안 함'})`),
+        h('p.muted', `감독 가능 교사: 남 ${genders['남']} · 여 ${genders['여']}` + (genders[''] ? ` · 성별 모름 ${genders['']} (남녀 조건 자리에는 들어가지 않습니다)` : '') + '. 학년 이름을 누르면 그 학년 모든 교시를 한 번에 체크합니다.'),
+        genders['남'] && genders['여'] ? null : h('div.alert.warn', '남녀 조건을 쓰려면 [1 교사 명단]에서 교사의 성별을 넣어 주세요.'),
+        h('div.table-scroll', table),
+        mixedN ? h('button.btn.ghost', { onclick: () => setR((r) => (r.mixed = {})) }, '모두 해제') : null),
+      h('p.muted', '조건을 바꾼 뒤에는 [자동 배치 다시 하기]를 누르세요. 직접 지정한 칸은 그대로 남습니다.'));
+  }
+
   function renderAssign(ds) {
     const c = calc(ds);
     if (!c.slots.length) return h('div.card', h('p', '먼저 [2 학년 배치 불러오기]에서 학년 담당의 프로젝트를 불러오세요.'), h('button.btn.primary', { onclick: () => TT.go(2) }, '학년 배치 불러오기'));
@@ -693,7 +746,7 @@
     } else {
       body = h('div.card', h('p.muted', '정·부·자(습)·복(도). 감독 칸을 누르면 바꾸고, 빈칸을 누르면 그 교시를 감독 불가(×)로 표시합니다 (자동 배치를 다시 하면 반영).'), hoursTable(ds, c));
     }
-    return h('div.stack', top, tabs, body);
+    return h('div.stack', rulesCard(ds, c), top, tabs, body);
   }
 
   /* ---------- 5. 엑셀 출력 ---------- */
