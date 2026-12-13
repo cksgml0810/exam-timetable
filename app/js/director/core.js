@@ -5,7 +5,7 @@
  *
  *   감독 자리(duty)
  *     시험실  : 정감독(main) 1 + 부감독(sub) 1
- *     편의반  : 정감독(main) 1 — 전담 교사(teacher.fixed = 방 이름)가 있으면 그 교사
+ *     편의반  : 감독 1 (main) — 편의반 학생이 시험·자습 모두 그 방에 있으므로 교시마다. 전담 교사(teacher.fixed = 방 이름)가 있으면 그 교사
  *     자습실  : 이웃한 자습실 최대 waitMax개를 1명(wait)   — 직접 묶기/나누기 가능 (dstate.groups)
  *     복도    : 시험실 hallSize개마다 1명(hall)           — 직접 묶기/나누기·없음 가능 (dstate.groups)
  *     배치도가 있으면 다른 층의 방끼리는 묶지 않음
@@ -63,6 +63,10 @@
         const noteCol = row.findIndex((v) => /기타|비고/.test(v));
         const genderCol = row.findIndex((v) => /^성별$/.test(v));
         const hrCol = row.findIndex((v) => /^(담임|담임여부|담임반|학급)$/.test(v));
+        const exCol = row.findIndex((v) => /^(감독)?제외(여부)?$/.test(v));
+        const maxCol = row.findIndex((v) => /^최대/.test(v));
+        const adjCol = row.findIndex((v) => /^조정/.test(v));
+        const fixCol = row.findIndex((v) => /별도|전담/.test(v));
         const list = [];
         const seen = new Set();
         for (const rr of rows.slice(r + 1)) {
@@ -72,11 +76,20 @@
           const note = noteCol >= 0 ? String(rr[noteCol] || '').trim() : '';
           const gv = genderCol >= 0 ? String(rr[genderCol] || '').trim() : '';
           const hv = hrCol >= 0 ? String(rr[hrCol] || '').trim() : '';
-          list.push({
+          const cellOf = (c) => (c >= 0 ? String(rr[c] || '').trim() : '');
+          const yes = (v) => !!v && !/^(x|n|no|아니오|아니요|-|0|false)$/i.test(v);
+          const item = {
             name: nm, note,
             gender: /^(남|남자|M|male)$/i.test(gv) ? '남' : /^(여|여자|F|female)$/i.test(gv) ? '여' : '',
-            homeroom: hrCol >= 0 ? !!hv && !/^(x|n|no|아니오|-|0)$/i.test(hv) : /담임/.test(note),
-          });
+            homeroom: hrCol >= 0 ? yes(hv) : /담임/.test(note),
+          };
+          // 열이 있을 때만 (없으면 지금 설정 그대로)
+          if (hrCol >= 0) item.homeroomCol = true;
+          if (exCol >= 0) item.exclude = yes(cellOf(exCol));
+          if (maxCol >= 0) { const v = cellOf(maxCol).replace(/[^\d]/g, ''); item.max = v === '' ? null : +v; }
+          if (adjCol >= 0) { const v = parseInt(cellOf(adjCol).replace(/[^\d+-]/g, ''), 10); item.adjust = Number.isFinite(v) ? v : 0; }
+          if (fixCol >= 0) item.fixed = cellOf(fixCol).replace(/^-$/, '');
+          list.push(item);
         }
         if (!best || list.length >= best.list.length) best = { sheet: name, list };
         break;
@@ -86,7 +99,17 @@
     return best;
   };
 
-  TT.dNewTeacher = (name, note = '', extra = {}) => ({ id: TT.uid('t'), name, note, exclude: false, adjust: 0, max: null, fixed: '', gender: extra.gender || '', homeroom: !!extra.homeroom });
+  TT.dNewTeacher = (name, note = '', extra = {}) => ({
+    id: TT.uid('t'), name, note, exclude: !!extra.exclude, adjust: +extra.adjust || 0, max: extra.max ?? null, fixed: extra.fixed || '',
+    gender: extra.gender || '', homeroom: !!extra.homeroom,
+  });
+  /** 다시 불러온 명단 값으로 기존 교사 설정 덮기 (엑셀에 그 열이 있을 때만) */
+  TT.dMergeTeacher = (t, x) => {
+    const o = { ...t, note: x.note || t.note, gender: x.gender || t.gender, homeroom: x.homeroom || t.homeroom };
+    for (const k of ['exclude', 'max', 'adjust', 'fixed']) if (x[k] !== undefined) o[k] = x[k];
+    if (x.homeroomCol) o.homeroom = x.homeroom;
+    return o;
+  };
 
   /* ---------- 배치 조건 ---------- */
   /** 이 감독 자리가 '남녀 정·부' 조건인지 */

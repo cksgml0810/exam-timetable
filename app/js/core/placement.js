@@ -246,9 +246,21 @@
       x.kind = 'conv';
       x.students.push(s);
     }
+    // 편의반 학생이 이 교시에 시험이 없으면 자기 편의반에서 자습 (전담 교사가 시험·자습 모두 감독)
+    const convWait = new Set();
+    if (subjects.length && convRooms.length) {
+      const all = conv || TT.convAssign(state, idx);
+      for (const s of idx.active) {
+        if (!special[s.id] || takers.has(s.id) || !all.get(s.id)) continue;
+        const x = use.get(all.get(s.id).roomId);
+        x.kind = 'conv';
+        x.students.push({ id: s.id, subject: null });
+        convWait.add(s.id);
+      }
+    }
 
     // 자습(미응시) 학생
-    const waiting = subjects.length ? idx.active.filter((s) => !takers.has(s.id)) : [];
+    const waiting = subjects.length ? idx.active.filter((s) => !takers.has(s.id) && !convWait.has(s.id)) : [];
     const waitRooms = rooms.filter((r) => use.get(r.id).kind === 'empty' && r.type !== 'convenience'
       && (roles[r.id] === 'wait' || (!roles[r.id] && TT.waitAllowed(r))))
       .sort((a, b) => (a.type === 'study' ? 0 : 1) - (b.type === 'study' ? 0 : 1));
@@ -345,7 +357,7 @@
       slots.push(res);
       for (const x of res.rooms) {
         for (const s of x.students) {
-          byStudent.get(s.id)[sl.key] = { roomId: x.room.id, roomName: x.room.name, kind: x.kind, subject: s.subject, seat: s.seat };
+          byStudent.get(s.id)[sl.key] = { roomId: x.room.id, roomName: x.room.name, kind: x.kind === 'conv' && !s.subject ? 'wait' : x.kind, subject: s.subject, seat: s.seat };
         }
       }
     }

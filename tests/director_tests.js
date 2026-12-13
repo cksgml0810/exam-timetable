@@ -158,6 +158,7 @@ eq('별도 고사실은 정감독만', [conv.length > 0, duties.some((d) => d.ty
 ds.auto = TT.dAutoAssign(ds, duties);
 r = TT.dResolve(ds, duties);
 eq('별도 고사실은 전담 교사에게 (띄어쓰기 무시)', conv.map((d) => r.assign.get(d.key).tid === ds.teachers[10].id), conv.map(() => true));
+eq('별도 고사실은 시험·자습 교시 모두 감독 자리 (전담 교사가 계속)', conv.length, TT.dSlots(ds).filter((x) => x.byGrade.has(ds.grades[0].id)).length);
 
 /* ---- 배치 조건: 담임은 1교시 되도록 빼기 ---- */
 ds.teachers.forEach((t, i) => { t.exclude = false; t.max = null; t.adjust = 0; t.homeroom = i % 2 === 0; t.gender = i % 3 === 0 ? '여' : '남'; });
@@ -235,8 +236,25 @@ eq('시수표 합계 = 계산 결과', ds.teachers.map((_, i) => teacherTotal(i)
 const ts = wb.getWorksheet('교사별 감독 일정');
 eq('교사별 일정: 제외 교사(0회)는 빠짐', ts.rowCount, 2 + ds.teachers.length - 1);
 
-wb.xlsx.writeBuffer().then((buf) => {
+/* ---- 교사 명단 양식: 내려받기 → 채우기 → 다시 올리기 ---- */
+const tplDs = TT.dDefault();
+tplDs.teachers = [TT.dNewTeacher('가교사', '국어', { gender: '남', homeroom: true }), TT.dNewTeacher('나교사', '', { gender: '여' })];
+tplDs.teachers[1].max = 4; tplDs.teachers[1].fixed = '보건실'; tplDs.teachers[0].adjust = -1;
+const tpl = TT.dTeacherTemplate(tplDs, ExcelJS, ['보건실']);
+eq('양식 시트', tpl.worksheets.map((w) => w.name), ['교사명단', '작성 방법']);
+eq('양식 머리글', tpl.worksheets[0].getRow(1).values.slice(1), TT.TEACHER_COLS);
+eq('양식 성별 칸 목록 고르기', tpl.worksheets[0].dataValidations.model['C2:C' + (tpl.worksheets[0].rowCount)]?.formulae, ['"남,여"']);
+const tws = tpl.worksheets[0];
+tws.getCell(4, 2).value = '다교사'; tws.getCell(4, 3).value = '여'; tws.getCell(4, 5).value = 'O';
+
+wb.xlsx.writeBuffer().then(async (buf) => {
   eq('엑셀 파일 만들기', buf.byteLength > 5000, true);
+  const back = TT.dParseTeachers(new Uint8Array(await tpl.xlsx.writeBuffer()), XLSX);
+  eq('양식 다시 읽기: 시트·인원', [back.sheet, back.list.length], ['교사명단', 3]);
+  eq('양식 다시 읽기: 값', back.list.map((x) => [x.name, x.gender, x.homeroom, x.exclude, x.max, x.adjust, x.fixed]),
+    [['가교사', '남', true, false, null, -1, ''], ['나교사', '여', false, false, 4, 0, '보건실'], ['다교사', '여', false, true, null, 0, '']]);
+  const merged = TT.dMergeTeacher({ ...tplDs.teachers[0], homeroom: true, max: 3 }, { ...back.list[0], homeroom: false, max: null });
+  eq('다시 올리면 엑셀 값으로 (담임 해제·최대 지움)', [merged.homeroom, merged.max], [false, null]);
   console.log(fails ? `\n실패 ${fails}개` : '\n모두 통과');
   process.exit(fails ? 1 : 0);
 });

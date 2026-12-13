@@ -143,7 +143,7 @@
     let body;
     if (x.kind === 'exam') body = x.sections.map((s) => h('div.rc-line', h('strong', TT.shortName(s.subject)), h('span.muted', ` ${s.label} · ${s.count}명`)));
     else if (x.kind === 'wait') body = h('div.rc-line', h('span.muted', `${x.students[0].id} ~ ${x.students[n - 1].id}`));
-    else if (x.kind === 'conv') body = h('div.rc-line', h('span.muted', [...new Set(x.students.map((s) => TT.shortName(s.subject)))].join(', ')));
+    else if (x.kind === 'conv') body = h('div.rc-line', h('span.muted', [...new Set(x.students.map((s) => (s.subject ? TT.shortName(s.subject) : '자습')))].join(', ')));
     else body = h('div.rc-line', h('span.muted', '사용 안 함'));
     const role = roles[x.room.id] || '';
     const roleSel = x.room.type === 'convenience' ? null : h('select.role', {

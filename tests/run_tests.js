@@ -149,6 +149,11 @@ groups.forEach((g) => g.forEach((a) => g.forEach((b) => { if (a !== b && TT.over
   state.rooms.push({ id: 'rc', name: '편의반', type: 'convenience', cls: null, cap: 10 });
   const pc = TT.placeAll(state, idx);
   eq('편의반 학생 → 편의반 고사실', pc.byStudent.get(sp)['d1|p1'].roomName, '편의반');
+  // 시험이 없는 교시에는 자기 편의반에서 자습 (일반 자습실로 가지 않음)
+  const spWait = pc.slots.filter((sl) => !pc.byStudent.get(sp)[sl.key] || pc.byStudent.get(sp)[sl.key].kind === 'wait');
+  eq('편의반 학생 자습 교시 → 편의반에서 자습', spWait.every((sl) => pc.byStudent.get(sp)[sl.key]?.roomName === '편의반'), true);
+  eq('편의반 자습 교시에도 편의반 고사실 사용', spWait.every((sl) => sl.rooms.find((x) => x.room.id === 'rc').kind === 'conv'), true);
+  eq('편의반 자습 교시 있음(테스트 데이터)', spWait.length > 0, true);
   // 편의반 2개: 학번순으로 고르게 자동 배치 → 학생별로 옮기기 (모든 교시 공통)
   const sps = idx.active.slice(0, 5).map((s) => s.id);
   state.special = Object.fromEntries(sps.map((id) => [id, true]));

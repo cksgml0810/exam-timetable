@@ -87,7 +87,7 @@
         const old = new Map(s.teachers.map((t) => [t.name, t]));
         s.teachers = list.map((x) => {
           const t = old.get(x.name);
-          return t ? { ...t, note: x.note || t.note, gender: x.gender || t.gender, homeroom: x.homeroom || t.homeroom } : TT.dNewTeacher(x.name, x.note, x);
+          return t ? TT.dMergeTeacher(t, x) : TT.dNewTeacher(x.name, x.note, x);
         });
       });
       TT.toast(`교사 ${list.length}명을 불러왔습니다 ('${sheet}' 시트).`, 'ok');
@@ -120,7 +120,15 @@
     return h('div.stack',
       h('div.card',
         h('h3', '교사 명단 불러오기'),
-        dropzone('감독 시수표나 교사 명단 엑셀을 끌어다 놓거나 클릭하세요', "'이름'·'기타/비고' 열과 (있으면) '성별'·'담임' 열을 읽습니다. 시트가 여럿이면 명단이 가장 긴(같으면 뒤쪽) 시트를 씁니다.", '.xlsx,.xls,.xlsm', false, (f) => importTeachers(f[0])),
+        dropzone('감독 시수표나 교사 명단 엑셀을 끌어다 놓거나 클릭하세요', "'이름' 열과 (있으면) 성별·담임·감독 제외·최대 횟수·조정·별도 고사실 전담·기타 열을 읽습니다. 시트가 여럿이면 명단이 가장 긴 시트를 씁니다.", '.xlsx,.xls,.xlsm', false, (f) => importTeachers(f[0])),
+        h('div.btn-row', h('button.btn', {
+          onclick: async () => {
+            const wb = TT.dTeacherTemplate(dstore.state, root.ExcelJS, convRoomNames(dstore.state));
+            const buf = await wb.xlsx.writeBuffer();
+            TT.download(dstore.state.teachers.length ? '교사명단_지금명단.xlsx' : '교사명단_양식.xlsx', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+          },
+        }, ds.teachers.length ? '⬇ 교사 명단 양식 받기 (지금 명단 채워서)' : '⬇ 교사 명단 양식 받기'),
+        h('span.muted', ' 이름·성별·담임·감독 제외·최대 횟수·조정·별도 고사실 전담을 적어 위에 올리면 됩니다.')),
         h('div.rule-row', paste, h('button.btn', {
           onclick: () => {
             const names = paste.value.split(/\n|,|\t/).map((x) => x.trim()).filter(Boolean);
@@ -136,7 +144,7 @@
           h('p', h('strong', '성별'), " — [4 감독 배치]에서 '남녀 정·부 감독' 조건을 쓸 때 필요합니다. 명단 엑셀에 '성별' 열(남/여)이 있으면 자동으로 읽습니다."),
           h('p', h('strong', '담임'), " — '담임은 1교시 감독 되도록 빼기' 같은 조건에 씁니다. 명단 엑셀의 '담임' 열이나 비고의 '담임' 글자로 자동 표시합니다."),
           h('p', h('strong', '최대'), ' — 이번 시험 최대 감독 횟수 (예: 강사·순회교사 3회, 부장 4회). 비우면 제한 없음.'),
-          h('p', h('strong', '별도 고사실 전담'), ' — 특수·보건교사처럼 편의반 고사실(통합교육반, 진로활동실 등)의 정감독을 맡는 교사. 학년 배치를 불러오면 고를 수 있습니다.'),
+          h('p', h('strong', '별도 고사실 전담'), ' — 특수·보건교사처럼 편의반 고사실(통합교육반, 진로활동실 등)의 감독을 맡는 교사. 그 방은 시험 교시와 자습 교시 모두 이 교사가 들어갑니다 (편의반 학생은 시험이 없는 교시에 그 방에서 자습). 학년 배치를 불러오면 고를 수 있습니다.'),
           h('p', h('strong', '감독할 수 없는 교시'), '는 [4 감독 배치 → 교사별 시수표]에서 빈칸을 눌러 표시합니다.')),
         ds.teachers.length ? h('div.table-scroll', h('table.tbl.teacher-tbl',
           h('thead', h('tr', h('th', '#'), h('th', '이름'), h('th.center', '감독 제외'), h('th', '성별'), h('th.center', '담임'), h('th', '조정'), h('th', '최대'), h('th', '별도 고사실 전담'), h('th', '비고'), h('th', ''))),

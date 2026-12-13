@@ -293,4 +293,57 @@
     if (sel.teacher) sheetTeacher(wb, ds, ctx);
     return wb;
   };
+
+  /** 교사 명단 양식 (내려받아 채운 뒤 1단계에 올림). 명단이 이미 있으면 채워서 */
+  TT.TEACHER_COLS = ['순번', '이름', '성별', '담임', '감독 제외', '최대 횟수', '조정', '별도 고사실 전담', '기타 사항'];
+  TT.dTeacherTemplate = (ds, ExcelJS, convNames = []) => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('교사명단', { views: [{ state: 'frozen', ySplit: 1 }], pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:1' } });
+    const widths = [6, 12, 7, 9, 9, 9, 7, 16, 30];
+    widths.forEach((w, i) => (ws.getColumn(i + 1).width = w));
+    TT.TEACHER_COLS.forEach((v, i) => put(ws, 1, i + 1, v, { bold: true, fill: C.head }));
+    ws.getRow(1).height = 24;
+    const list = ds.teachers.length ? ds.teachers : [];
+    const N = Math.max(150, list.length + 30);
+    for (let i = 0; i < N; i++) {
+      const t = list[i];
+      const r = i + 2;
+      const vals = t
+        ? [i + 1, t.name, t.gender || '', t.homeroom ? 'O' : '', t.exclude ? 'O' : '', t.max ?? '', t.adjust || '', t.fixed || '', t.note || '']
+        : [i + 1, '', '', '', '', '', '', '', ''];
+      vals.forEach((v, c) => put(ws, r, c + 1, v === '' ? null : v, { align: c === 8 ? 'left' : 'center', color: c === 0 ? 'FF9CA3AF' : undefined }));
+    }
+    // 목록 고르기·숫자 확인: 열마다 한 범위로
+    const col = (c) => `${String.fromCharCode(64 + c)}2:${String.fromCharCode(64 + c)}${N + 1}`;
+    const pick = (list) => ({ type: 'list', allowBlank: true, formulae: [`"${list.join(',')}"`] });
+    const num = (lo, hi, msg) => ({ type: 'whole', allowBlank: true, operator: 'between', formulae: [lo, hi], showErrorMessage: true, error: msg });
+    ws.dataValidations.add(col(3), pick(['남', '여']));
+    ws.dataValidations.add(col(4), pick(['O']));
+    ws.dataValidations.add(col(5), pick(['O']));
+    ws.dataValidations.add(col(6), num(0, 99, '숫자만 적으세요 (비우면 제한 없음)'));
+    ws.dataValidations.add(col(7), num(-20, 20, '숫자만 적으세요 (예: 1, -1)'));
+    if (convNames.length) ws.dataValidations.add(col(8), pick(convNames));
+    const g = wb.addWorksheet('작성 방법');
+    g.getColumn(1).width = 18;
+    g.getColumn(2).width = 80;
+    put(g, 1, 1, '교사 명단 작성 방법', { bold: true, size: 14, border: false, align: 'left' });
+    const rows = [
+      ['이름 (필수)', '꼭 적습니다. 한 줄에 한 명. (순번은 비워 두어도 됩니다)'],
+      ['성별', '남 / 여 — [감독 배치 → 배치 조건]에서 "남녀 정·부 감독"을 쓸 때 필요합니다.'],
+      ['담임', '담임이면 O (또는 1-3처럼 반을 적어도 됨). 비우면 담임 아님. "담임은 1교시 되도록 빼기" 조건에 씁니다.'],
+      ['감독 제외', '이번 시험에 감독하지 않으면 O (예: 평가본부, 영양교사).'],
+      ['최대 횟수', '이번 시험에 감독을 최대 몇 번까지 할지 숫자 (예: 4). 비우면 제한 없음.'],
+      ['조정', '이월·혜택. +1이면 이미 1회 한 것으로 쳐서 1회 덜, -1이면 1회 더. 비우면 0.'],
+      ['별도 고사실 전담', '별도 고사실(통합교육반·보건실 등) 이름. 적으면 그 방의 시험 감독과 자습 감독을 모두 이 선생님이 맡습니다. 학년 배치의 고사실 이름과 같게 적으세요.' + (convNames.length ? ` (지금 별도 고사실: ${convNames.join(', ')})` : '')],
+      ['기타 사항', '메모 (교과, 부서 등). 배치에는 쓰지 않습니다.'],
+      ['', ''],
+      ['올리기', "다 적은 뒤 저장하고 [감독 배치 → 1 교사 명단]에 끌어다 놓습니다. 같은 이름의 교사는 엑셀에 적힌 값으로 바뀝니다."],
+    ];
+    rows.forEach(([a, b], i) => {
+      put(g, i + 3, 1, a, { bold: true, align: 'left', border: !!a, fill: a && i < 8 ? C.head : undefined });
+      put(g, i + 3, 2, b, { align: 'left', border: !!a });
+      g.getRow(i + 3).height = 32;
+    });
+    return wb;
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
