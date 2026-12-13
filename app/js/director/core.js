@@ -17,6 +17,8 @@
   const TT = (root.TT = root.TT || {});
 
   TT.DUTY_TYPES = { main: '정', sub: '부', wait: '자습', hall: '복도' };
+  /** 감독 자리 d가 학년 gid의 방 rid를 맡는지 (여러 학년이 함께 쓰는 별도 고사실 포함) */
+  TT.dCovers = (d, gid, rid) => (d.gradeId === gid && d.rooms.includes(rid)) || !!d.also?.some((a) => a.gradeId === gid && a.roomId === rid);
   /** 시수 표시용 종류: 별도 고사실 감독은 정·부와 따로 '별도' */
   TT.DUTY_KINDS = { main: '정', sub: '부', conv: '별도', wait: '자습', hall: '복도' };
   TT.dKind = (d) => (d.conv ? 'conv' : d.type);
@@ -275,6 +277,7 @@
   TT.dDuties = (ds, slots = TT.dSlots(ds)) => {
     const out = [];
     for (const s of slots) {
+      const convSeen = new Map(); // 같은 교시 같은 이름의 별도 고사실(여러 학년 학생이 함께) → 감독 하나
       for (const g of ds.grades) {
         const sl = s.byGrade.get(g.id);
         if (!sl) continue;
@@ -284,8 +287,14 @@
         const used = sl.rooms.filter((x) => x.kind === 'exam' || x.kind === 'conv').sort((a, b) => order.get(a.room.id) - order.get(b.room.id));
         for (const x of used) {
           const conv = x.kind === 'conv';
-          out.push({ ...base, key: `${s.key}|${g.id}|main|${x.room.id}`, type: 'main', rooms: [x.room.id], label: x.room.name, conv });
-          if (!conv || TT.dConvStaff(ds, x.room.name) >= 2) out.push({ ...base, key: `${s.key}|${g.id}|sub|${x.room.id}`, type: 'sub', rooms: [x.room.id], label: x.room.name, conv });
+          if (conv && convSeen.has(norm(x.room.name))) {
+            convSeen.get(norm(x.room.name)).forEach((d) => d.also.push({ gradeId: g.id, roomId: x.room.id }));
+            continue;
+          }
+          const made = [{ ...base, key: `${s.key}|${g.id}|main|${x.room.id}`, type: 'main', rooms: [x.room.id], label: x.room.name, conv }];
+          if (!conv || TT.dConvStaff(ds, x.room.name) >= 2) made.push({ ...base, key: `${s.key}|${g.id}|sub|${x.room.id}`, type: 'sub', rooms: [x.room.id], label: x.room.name, conv });
+          if (conv) { made.forEach((d) => (d.also = [])); convSeen.set(norm(x.room.name), made); }
+          out.push(...made);
         }
         for (const kind of ['wait', 'hall']) {
           for (const grp of TT.dGroups(ds, s.key, g, sl, kind).groups) {

@@ -177,6 +177,20 @@ const byFx = [10, 11].map((k) => convD.filter((d) => r.assign.get(d.key).tid ===
 eq('감독 1명 + 전담 2명 → 정감독만, 번갈아 고르게', [convD.every((d) => d.type === 'main'), byFx[0] + byFx[1] === convD.length, Math.abs(byFx[0] - byFx[1]) <= 1], [true, true, true]);
 ds.rules.convStaff = {};
 ds.teachers[11].fixed = '';
+// 여러 학년이 같은 이름의 별도 고사실을 쓰면 감독은 하나
+{
+  const g2b = JSON.parse(JSON.stringify(ds.grades[1].project));
+  g2b.rooms.push({ id: 'cv2', name: '보건 실', type: 'convenience', cls: null, cap: 5 });
+  g2b.special = { [g2b.data.students[0].id]: true };
+  const keep = ds.grades[1].project;
+  ds.grades[1].project = g2b;
+  const D = TT.dDuties(ds);
+  const shared = TT.dSlots(ds).filter((x) => x.byGrade.has('ga') && x.byGrade.has('gb'));
+  const cv = D.filter((d) => d.conv && shared.some((x) => x.key === d.slotKey));
+  eq('두 학년이 함께 쓰는 별도 고사실 → 교시마다 감독 1자리', cv.length, shared.length);
+  eq('함께 쓰는 학년도 그 자리로 찾음', cv.every((d) => TT.dCovers(d, 'gb', 'cv2') && TT.dCovers(d, 'ga', 'cv')), true);
+  ds.grades[1].project = keep;
+}
 
 /* ---- 배치 조건: 담임은 1교시 되도록 빼기 ---- */
 ds.teachers.forEach((t, i) => { t.exclude = false; t.max = null; t.adjust = 0; t.homeroom = i % 2 === 0; t.gender = i % 3 === 0 ? '여' : '남'; });
@@ -237,6 +251,12 @@ r = TT.dResolve(ds, duties);
   ds.teachers = ds.teachers.concat(Array.from({ length: 40 }, (_, i) => TT.dNewTeacher('보충' + i)));
   ds.auto = TT.dAutoAssign(ds, D);
   eq('교사가 넉넉하면 하루 최대 1회 지킴', runIssues().length, 0);
+  // 편의반(별도 고사실) 전담 교사는 연속·하루 제한 예외
+  ds.teachers[0].fixed = '보건실';
+  const tf = ds.teachers[0].id;
+  ds.manual = { [D.filter((d) => d.slotKey === day1[0])[0].key]: tf, [D.filter((d) => d.slotKey === day1[1])[0].key]: tf };
+  eq('편의반 전담 교사는 연속·하루 제한 경고 없음', runIssues().filter((i) => i.tid === tf).length, 0);
+  ds.teachers[0].fixed = ''; ds.manual = {};
   // 직접 바꾸면 경고
   const two = D.filter((d) => d.slotKey === day1[0]).slice(0, 1).concat(D.filter((d) => d.slotKey === day1[1]).slice(0, 1));
   const t0 = ds.teachers[0].id;

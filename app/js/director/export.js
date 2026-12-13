@@ -96,7 +96,7 @@
     if (convText && last >= 4) box(ws, 2, 4, 2, last, `* 별도 고사실(총 ${[...conv.values()].reduce((t, m) => t + m.size, 0)}명): ${convText}`, { border: false, align: 'left', size: 9 });
     ws.getRow(2).height = 22;
 
-    const dutyAt = (s, type, gid, rid) => ctx.duties.find((d) => d.slotKey === s.key && d.gradeId === gid && d.type === type && d.rooms.includes(rid));
+    const dutyAt = (s, type, gid, rid) => ctx.duties.find((d) => d.slotKey === s.key && d.type === type && TT.dCovers(d, gid, rid));
     let r = 4;
     const nameCells = [];
     for (const s of daySlots) {
@@ -280,8 +280,8 @@
         const list = Object.entries(st.bySlot).filter(([sk]) => slotOf.get(sk).dayKey === d).flatMap(([sk, arr]) => arr.map((x) => ({ s: slotOf.get(sk), x })));
         list.sort((a, b) => ctx.slots.indexOf(a.s) - ctx.slots.indexOf(b.s));
         const text = list.map(({ s, x }) => {
-          const g = ds.grades.find((y) => y.id === x.gradeId);
-          return `${s.period} ${TT.dDutyName(x)} ${g.grade}학년 ${x.label}`;
+          const gs = [...new Set([x.gradeId, ...(x.also || []).map((a) => a.gradeId)])].map((id) => ds.grades.find((y) => y.id === id).grade);
+          return `${s.period} ${TT.dDutyName(x)} ${gs.join('·')}학년 ${x.label}`;
         }).join('\n');
         lines = Math.max(lines, list.length);
         put(ws, r, 4 + k, text, { align: 'left', size: 9 });

@@ -207,6 +207,8 @@
       const p = g.project;
       const { pl, idx } = TT.dPlacement(p);
       const noDate = p.days.some((d) => !d.date);
+      const convRooms = p.rooms.filter((r) => r.type === 'convenience');
+      const specialN = idx.active.filter((st) => (p.special || {})[st.id]).length;
       return h('div.grade-card',
         h('div.card-head',
           h('div', h('h3', `${g.grade}학년`), h('p.muted', `${g.fileName} · 학생 ${idx.active.length}명 · 시험 ${pl.slots.length}교시 · 고사실 ${p.rooms.length}개`)),
@@ -214,6 +216,8 @@
         p.fixed ? (p.fixed.sig === TT.fixSig(p) ? h('div.alert.info', `🔒 1~6단계 확정 그대로 (${new Date(p.fixed.at).toLocaleDateString('ko-KR')} 확정)`) : h('div.alert.warn', '확정한 뒤 시간표 등이 바뀌었습니다. 날짜·시간표를 확인하세요.'))
           : p.unfixedAt ? h('div.alert.warn', `학년 담당이 확정을 풀었습니다 (${new Date(p.unfixedAt).toLocaleString('ko-KR')}). 날짜·시간표가 다른 학년과 맞는지 확인하세요.`)
             : h('div.alert', { style: { background: 'var(--surface-2)' } }, '1~6단계 확정 전 파일입니다.'),
+        specialN || convRooms.length ? h('div.muted', `별도 고사실(편의반): ${convRooms.map((r) => r.name).join(', ') || '없음'} · 편의반 학생 ${specialN}명`) : null,
+        specialN && !convRooms.length ? h('div.alert.warn', '편의반 학생이 있지만 편의반 고사실이 없습니다. 학년 배치 3단계에서 편의반을 추가해야 별도 고사실 감독이 생깁니다.') : null,
         noDate ? h('div.alert.warn', '시험 날짜가 비어 있는 날이 있습니다. 학년 담당이 2단계에서 날짜를 넣어야 다른 학년과 같은 날로 맞춰집니다 (지금은 "n일차"로 맞춥니다).') : null,
         pl.errors.length ? h('div.alert.warn', `학년 배치에 확인할 것 ${pl.errors.length}건 (정원 초과 등) — 학년 담당 7단계에서 확인하세요.`) : null);
     });
@@ -652,7 +656,7 @@
         const order = new Map(g.project.rooms.map((r, i) => [r.id, i]));
         sl.rooms.filter((x) => x.kind !== 'empty').sort((a, b) => order.get(a.room.id) - order.get(b.room.id)).forEach((x) => cols.push({ g, x }));
       }
-      const dutyAt = (type, gid, rid) => c.duties.find((d) => d.slotKey === s.key && d.gradeId === gid && d.type === type && d.rooms.includes(rid));
+      const dutyAt = (type, gid, rid) => c.duties.find((d) => d.slotKey === s.key && d.type === type && TT.dCovers(d, gid, rid));
       const gradeHead = h('tr', h('th.rowhead', { rowspan: 2 }, h('div', s.period), h('small', s.time)),
         ds.grades.filter((g) => s.byGrade.has(g.id)).map((g) => h('th.grade-head', { colspan: cols.filter((x) => x.g === g).length }, `${g.grade}학년`)));
       const shortName = (x) => (x.room.type === 'class' && /^\d+-\d+$/.test(x.room.name) ? `${x.room.cls}반` : x.room.name);
@@ -721,7 +725,7 @@
       if (m) m.set(d.key, [...m.keys()].filter((k) => k.includes('|' + d.gradeId + '|')).length);
     }
     const mark = (g, x) => {
-      const list = c.duties.filter((d) => d.slotKey === s.key && d.gradeId === g.id && d.rooms.includes(x.room.id));
+      const list = c.duties.filter((d) => d.slotKey === s.key && TT.dCovers(d, g.id, x.room.id));
       const nm = (d) => (c.assign.get(d.key)?.tid ? name(c.assign.get(d.key).tid) : '미배정');
       const label = (d) => (d.type === 'hall' ? `복도${zno(hallNo.get(d.key))}` : d.type === 'wait' ? `자습${zno(waitNo.get(d.key))}` : d.conv ? `별도${d.type === 'sub' ? '(부)' : ''}` : TT.DUTY_TYPES[d.type]);
       const order = { main: 0, sub: 1, wait: 2, hall: 3 };
@@ -811,7 +815,7 @@
         hr ? null : h('small.muted', '— [1 교사 명단]에서 담임을 표시하세요.')),
       h('p.muted', '담임 교사는 그 교시에 다른 교사로 채울 수 없을 때만 들어갑니다. 교사마다 최대 횟수(예: 4회)·감독 제외는 [1 교사 명단]에서, 감독할 수 없는 교시는 아래 [교사별 시수표]에서 빈칸을 눌러 정합니다.'),
       numRules(ds, c, setR),
-      h('p.muted', '다른 교사로 채울 수 있으면 지키고, 사람이 모자라면 어쩔 수 없이 넘깁니다 (넘긴 곳은 아래에 주황색으로 알려 줍니다). 별도 고사실 전담 교사는 이 두 조건에서 빠집니다.'),
+      h('p.muted', '다른 교사로 채울 수 있으면 지키고, 사람이 모자라면 어쩔 수 없이 넘깁니다 (넘긴 곳은 아래에 주황색으로 알려 줍니다). 편의반(별도 고사실) 전담 교사는 이 두 조건의 예외입니다 (매 교시 그 방을 맡을 수 있음).'),
       convCard(ds),
       h('details', { open: mixedN ? true : null },
         h('summary', h('strong', '남녀 정·부 감독'), ` — 체크한 교시·학년의 시험실은 정감독·부감독을 반드시 남녀 한 명씩 (${mixedN ? mixedN + '곳 사용 중' : '사용 안 함'})`),
