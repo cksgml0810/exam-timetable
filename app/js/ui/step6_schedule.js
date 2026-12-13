@@ -244,6 +244,36 @@
     return td;
   }
 
+  /** 1~6단계 확정: 학년 담당에게 넘기기 전에 잠금 */
+  function fixCard(state, st) {
+    const now = () => new Date().toISOString();
+    const fixOne = (s) => { s.fixed = { at: now(), sig: TT.fixSig(s) }; s.unfixedAt = null; };
+    const others = TT.GRADES.filter((g) => g !== TT.store.grade).map((g) => ({ g, s: TT.store.peek(g) })).filter((x) => x.s?.data);
+    const ready = (s) => Object.values(s.schedule || {}).some((v) => v.length);
+    const fixAll = () => {
+      const list = [TT.store.grade, ...others.filter((x) => !x.s.fixed && ready(x.s)).map((x) => x.g)];
+      if (!confirm(`${list.join('·')}학년의 1~6단계를 확정할까요? 확정하면 기초 정보·반·고사실·평가 과목·시간표는 보기만 할 수 있습니다.`)) return;
+      for (const g of list) TT.store.patchGrade(g, fixOne);
+      TT.toast(`${list.join('·')}학년을 확정했습니다. 학년마다 [프로젝트 저장]으로 파일을 만들어 학년 담당에게 보내세요.`, 'ok');
+    };
+    return h('div.card.fix-card',
+      h('div.card-head',
+        h('div', h('h3', '🔒 1~6단계 확정'),
+          h('p.muted', '평가 총괄이 시간표까지 정했으면 확정하세요. 확정한 파일을 받은 학년 담당은 1~6단계를 바꿀 수 없고 7단계 학생 배치부터 작업합니다.'),
+          st.unplaced.length ? h('p.text-err', `아직 편성하지 않은 과목이 ${st.unplaced.length}개 있습니다.`) : null,
+          others.length ? h('p.muted', '다른 학년: ' + others.map((x) => `${x.g}학년 ${x.s.fixed ? '확정됨' : ready(x.s) ? '확정 전' : '시간표 없음'}`).join(' · ')) : null),
+        h('div.btn-row',
+          h('button.btn.primary', {
+            onclick: () => {
+              if (st.unplaced.length && !confirm(`편성하지 않은 과목이 ${st.unplaced.length}개 있습니다. 그래도 확정할까요?`)) return;
+              if (!confirm(`${TT.store.grade}학년 1~6단계를 확정할까요?`)) return;
+              TT.store.update(fixOne);
+              TT.toast(`${TT.store.grade}학년을 확정했습니다. [프로젝트 저장]으로 파일을 만들어 학년 담당에게 보내세요.`, 'ok');
+            },
+          }, `${TT.store.grade}학년 확정`),
+          others.some((x) => !x.s.fixed && ready(x.s)) ? h('button.btn', { onclick: fixAll }, '시간표 있는 학년 모두 확정') : null)));
+  }
+
   function render(state, idx) {
     const st = TT.scheduleStats(state, idx);
     const evalNames = TT.evalSubjectNames(state, idx);
@@ -310,7 +340,7 @@
           }),
           h('td.num', h('strong', d.max)))))));
 
-    return h('div.stack', autoCard(state, idx), kpis, palette, grid, table);
+    return h('div.stack', state.fixed ? null : fixCard(state, st), autoCard(state, idx), kpis, palette, grid, table);
   }
 
   TT.registerStep({

@@ -33,7 +33,7 @@
       return h('button' + (TT.store.grade === g ? '.on' : ''), {
         title: st?.data ? `${g}학년: ${st.data.fileName}` : `${g}학년: 아직 파일 없음`,
         onclick: () => { TT._keepScroll = false; TT.store.switchGrade(g); },
-      }, `${g}학년`, st?.data ? h('span.gs-dot') : null);
+      }, `${g}학년`, st?.fixed ? h('span.gs-lock', { title: '1~6단계 확정' }, '🔒') : null, st?.data ? h('span.gs-dot') : null);
     }));
   }
 
@@ -52,6 +52,7 @@
         },
         h('span.num', st.n),
         h('span.label', st.title),
+        !director && state.fixed && st.n <= 6 ? h('span.lock-mark', { title: '평가 총괄이 확정함' }, '🔒') : null,
         status ? h('span.dot.' + status.kind, { title: status.text }) : null);
       })),
       h('div.sidebar-foot',
@@ -77,8 +78,9 @@
           const target = moved ? TT.store.peek(fg) : TT.store.state;
           if (target?.data && !confirm(`${moved ? fg : TT.store.grade}학년 작업을 이 파일(${f.name})로 바꿀까요?`)) return;
           if (moved) TT.store.switchGrade(fg);
+          if (obj.fixed && (obj.step || 1) < 7) obj.step = 7;
           TT.store.replace(obj);
-          TT.toast(`${TT.store.grade}학년 프로젝트를 불러왔습니다.`, 'ok');
+          TT.toast(`${TT.store.grade}학년 프로젝트를 불러왔습니다.` + (obj.fixed ? ' 1~6단계는 평가 총괄이 확정했습니다. 7단계부터 작업하세요.' : ''), 'ok');
         } catch (err) {
           TT.toast('프로젝트 파일을 읽을 수 없습니다: ' + err.message, 'err');
         }
@@ -101,6 +103,25 @@
         }, '새로 시작')));
   }
 
+  /** 확정된 학년의 1~6단계: 보기만 (입력·버튼·끌어 놓기를 막음) */
+  const LOCK_EVENTS = ['click', 'dblclick', 'change', 'input', 'keydown', 'dragstart', 'dragover', 'drop', 'paste'];
+  function lockedView(state, content) {
+    const f = state.fixed;
+    const box = h('fieldset.lock-fs', { disabled: true }, content);
+    for (const ev of LOCK_EVENTS) box.addEventListener(ev, (e) => { if (ev !== 'keydown' || !['Tab'].includes(e.key)) { e.stopPropagation(); if (ev !== 'click' || !e.target.closest('summary')) e.preventDefault(); } }, true);
+    return h('div.stack',
+      h('div.lock-banner',
+        h('span.lock-icon', '🔒'),
+        h('div', h('strong', '평가 총괄이 확정한 내용입니다'), h('small', ` (${new Date(f.at).toLocaleString('ko-KR')}) — 1~6단계는 보기만 할 수 있습니다. 학년 담당은 7단계 학생 배치부터 작업하세요.`)),
+        h('span.btn-row',
+          h('button.btn.primary', { onclick: () => TT.go(7) }, '7단계로'),
+          h('button.btn.ghost', {
+            onclick: () => confirm('잠금을 풀면 시험 날짜·시간표 등을 고칠 수 있지만, 다른 학년과 어긋날 수 있습니다.\n고친 내용은 꼭 평가 총괄에게 알려 주세요. 잠금을 풀까요?')
+              && TT.store.update((st) => { st.fixed = null; st.unfixedAt = new Date().toISOString(); }),
+          }, '잠금 풀기'))),
+      box);
+  }
+
   function render() {
     const director = mode() === 'director';
     const state = director ? TT.dstore.state : TT.store.state;
@@ -121,7 +142,7 @@
             h('div.page-nav',
               step.n > 1 ? h('button.btn.ghost', { onclick: () => TT.go(step.n - 1) }, '← 이전') : null,
               step.n < list.length && (director || state.data) ? h('button.btn.primary', { onclick: () => TT.go(step.n + 1) }, '다음 단계 →') : null)),
-          step.render(state, idx))));
+          !director && state.fixed && step.n <= 6 ? lockedView(state, step.render(state, idx)) : step.render(state, idx))));
     const main = document.querySelector('main.content');
     if (main && TT._keepScroll) main.scrollTop = scroll;
     TT._keepScroll = true;

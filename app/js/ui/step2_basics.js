@@ -73,7 +73,11 @@
               },
             }, '×')))))));
 
-    return h('div.grid-2', h('div.stack', metaCard, periodsCard), daysCard);
+    const others = TT.GRADES.filter((g) => g !== TT.store.grade && TT.store.peek(g));
+    const common = h('div.alert.info', h('strong', '기초 정보는 1·2·3학년 공통입니다. '),
+      '학년도·학기·고사명·시험 일자·교시를 여기서 바꾸면 다른 학년에도 똑같이 바뀝니다 (확정한 학년은 그대로).',
+      others.length ? h('span.muted', ` 지금 함께 바뀌는 학년: ${others.filter((g) => !TT.store.peek(g).fixed).map((g) => g + '학년').join(', ') || '없음'}`) : null);
+    return h('div.stack', common, h('div.grid-2', h('div.stack', metaCard, periodsCard), daysCard));
   }
 
   TT.registerStep({

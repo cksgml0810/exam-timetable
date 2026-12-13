@@ -63,7 +63,34 @@
     roomNotice: '', // 고사실 시간표 아래 공통 안내 문구 (빈칸이면 넣지 않음)
     floorPlan: null, // 교실 배치도 { fileName, floors } : 3단계에서 한글(.hwpx) 파일로 불러옴
     planLinks: {}, // 고사실id → 배치도 칸 key ('-' = 배치도에 없음) : 이름이 달라 직접 연결한 방
+    fixed: null, // { at, sig } : 평가 총괄이 1~6단계를 확정(잠금). 학년 담당은 7단계부터 작업
+    unfixedAt: null, // 확정을 풀었던 때 (평가 총괄 확인용)
   });
+
+  /* ---------- 기초 정보 공통 · 확정 ---------- */
+  /** 학년끼리 같은 기초 정보: 학년도·학기·고사명·시험 일자·교시 */
+  TT.basicsOf = (st) => ({ year: st.meta.year, semester: st.meta.semester, examName: st.meta.examName, days: st.days, periods: st.periods, off: st.off });
+  TT.applyBasics = (st, b) => {
+    const c = JSON.parse(JSON.stringify(b));
+    Object.assign(st.meta, { year: c.year, semester: c.semester, examName: c.examName });
+    st.days = c.days;
+    st.periods = c.periods;
+    st.off = c.off || {};
+    const days = new Set(st.days.map((d) => d.id));
+    const periods = new Set(st.periods.map((p) => p.id));
+    for (const k of Object.keys(st.schedule)) {
+      const [d, p] = k.split('|');
+      if (!days.has(d) || !periods.has(p)) delete st.schedule[k];
+    }
+    return st;
+  };
+  /** 확정 표시: 1~6단계 내용(일자·교시·평가 과목·시간표)의 지문 */
+  TT.fixSig = (st) => {
+    const text = JSON.stringify([st.days, st.periods, st.off, Object.keys(st.evalSubjects).filter((k) => st.evalSubjects[k]).sort(), st.schedule]);
+    let h = 0;
+    for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  };
 
   TT.slotKey = (dayId, periodId) => dayId + '|' + periodId;
 
@@ -167,7 +194,15 @@
     set(k, v) { localStorage.setItem(k, v); },
     del(k) { try { localStorage.removeItem(k); } catch (e) { /* 무시 */ } },
   };
-  const fresh = (g) => { const st = TT.defaultState(); st.meta.grade = g; return st; };
+  const COMMON_KEY = 'tt.common.v1';
+  const common = () => { try { return JSON.parse(ls.get(COMMON_KEY) || 'null'); } catch (e) { return null; } };
+  const fresh = (g) => {
+    const st = TT.defaultState();
+    const c = common();
+    if (c) TT.applyBasics(st, c);
+    st.meta.grade = g;
+    return st;
+  };
   const readGrade = (g) => {
     try { const raw = ls.get(keyOf(g)); return raw ? TT.migrate(JSON.parse(raw)) : null; } catch (e) { return null; }
   };
@@ -180,8 +215,31 @@
     notify() { listeners.forEach((fn) => fn(store.state)); },
     /** mutator(state)로 상태를 바꾸고 저장 + 다시 그리기 */
     update(mutator) {
+      const before = JSON.stringify(TT.basicsOf(store.state));
       mutator(store.state);
       store.persist();
+      if (!store.state.fixed && JSON.stringify(TT.basicsOf(store.state)) !== before) store.syncBasics();
+      store.notify();
+    },
+    /** 기초 정보를 다른 학년(확정하지 않은 학년)에도 똑같이 */
+    syncBasics() {
+      const b = TT.basicsOf(store.state);
+      try { ls.set(COMMON_KEY, JSON.stringify(b)); } catch (e) { /* 무시 */ }
+      for (const g of TT.GRADES) {
+        if (g === store.grade) continue;
+        const st = readGrade(g);
+        if (!st || st.fixed) continue;
+        TT.applyBasics(st, b);
+        try { ls.set(keyOf(g), JSON.stringify(st)); } catch (e) { console.warn(e); }
+      }
+    },
+    /** 다른 학년 작업 고치기 (지금 학년이면 update와 같음) */
+    patchGrade(g, mutator) {
+      if (g === store.grade) return store.update(mutator);
+      const st = readGrade(g);
+      if (!st) return;
+      mutator(st);
+      ls.set(keyOf(g), JSON.stringify(st));
       store.notify();
     },
     persist() {

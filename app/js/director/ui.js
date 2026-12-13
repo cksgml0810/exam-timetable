@@ -198,6 +198,9 @@
         h('div.card-head',
           h('div', h('h3', `${g.grade}학년`), h('p.muted', `${g.fileName} · 학생 ${idx.active.length}명 · 시험 ${pl.slots.length}교시 · 고사실 ${p.rooms.length}개`)),
           h('button.btn.ghost.danger', { onclick: () => confirm(`${g.grade}학년 배치를 지울까요?`) && up((s) => (s.grades = s.grades.filter((x) => x.id !== g.id))) }, '지우기')),
+        p.fixed ? (p.fixed.sig === TT.fixSig(p) ? h('div.alert.info', `🔒 1~6단계 확정 그대로 (${new Date(p.fixed.at).toLocaleDateString('ko-KR')} 확정)`) : h('div.alert.warn', '확정한 뒤 시간표 등이 바뀌었습니다. 날짜·시간표를 확인하세요.'))
+          : p.unfixedAt ? h('div.alert.warn', `학년 담당이 확정을 풀었습니다 (${new Date(p.unfixedAt).toLocaleString('ko-KR')}). 날짜·시간표가 다른 학년과 맞는지 확인하세요.`)
+            : h('div.alert', { style: { background: 'var(--surface-2)' } }, '1~6단계 확정 전 파일입니다.'),
         noDate ? h('div.alert.warn', '시험 날짜가 비어 있는 날이 있습니다. 학년 담당이 2단계에서 날짜를 넣어야 다른 학년과 같은 날로 맞춰집니다 (지금은 "n일차"로 맞춥니다).') : null,
         pl.errors.length ? h('div.alert.warn', `학년 배치에 확인할 것 ${pl.errors.length}건 (정원 초과 등) — 학년 담당 7단계에서 확인하세요.`) : null);
     });
