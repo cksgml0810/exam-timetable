@@ -60,6 +60,26 @@ st.waitCounts = {};
 eq('학번순으로 이어서 채움', TT.placeSlot(st, idx, key).rooms.filter((x) => x.kind === 'wait').map((x) => x.students[0].id).every((id, i, a) => !i || id > a[i - 1]), true);
 eq('migrate: 예전 저장본에 waitCounts 채움', TT.migrate({ rooms: [] }).waitCounts, {});
 
+// 교차 배치: 반 단위 분반은 자기 반 교실이 아닌 곳에서
+st.waitMode = 'even'; st.waitCounts = {};
+st.schedule = { 'd1|p1': ['문학(4)'], 'd1|p2': ['물리학Ⅰ(3)'] };
+st.crossSeat = true;
+let csl = TT.placeSlot(st, idx, 'd1|p1');
+const ownCount = (sl) => sl.rooms.filter((x) => x.kind === 'exam' && x.sections.some((q) => q.label === `${x.room.cls}반`)).length;
+eq('교차 배치: 전체 과목 10개 반 모두 다른 교실', [csl.rooms.filter((x) => x.kind === 'exam').length, ownCount(csl)], [10, 0]);
+eq('교차 배치: 자동은 한 칸씩 밀기 (1반 → 2반 교실)', csl.rooms.find((x) => x.room.cls === 2).sections[0].label, '1반');
+eq('교차 배치: 마지막 반 → 1반 교실', csl.rooms.find((x) => x.room.cls === 1).sections[0].label, '10반');
+eq('교차 배치: 일부 반만 시험 (1~3반)', ownCount(TT.placeSlot(st, idx, 'd1|p2')), 0);
+const r5 = st.rooms.find((r) => r.cls === 5).id;
+st.crossMap = { 1: r5 };
+csl = TT.placeSlot(st, idx, 'd1|p1');
+eq('교차 배치: 직접 지정 (1반 → 5반 교실)', csl.rooms.find((x) => x.room.id === r5).sections.map((q) => q.label).includes('1반'), true);
+st.crossMap = { 1: st.rooms.find((r) => r.cls === 1).id };
+eq('교차 배치: 자기 반으로 지정하면 경고', TT.placeSlot(st, idx, 'd1|p1').errors.some((e) => e.code === '자기반'), true);
+st.crossSeat = false; st.crossMap = {};
+eq('교차 배치 끄면 자기 반 교실', ownCount(TT.placeSlot(st, idx, 'd1|p1')), 10);
+st.schedule = { 'd1|p1': ['물리학Ⅰ(3)'] };
+
 // 좌석배치도: 시험실과 자습실 모두 한 장씩
 require('../app/js/export/excel.js');
 const ExcelJS = require('../app/vendor/exceljs.min.js');

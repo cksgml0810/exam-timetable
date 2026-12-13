@@ -54,6 +54,8 @@
     clusterAt: 'front', // 묶음 위치: 'front' 앞 번호부터 | 'best' 분반 교실이 가장 많이 들어가는 위치
     roomRoles: {}, // 'dayId|periodId' → { 고사실id: 'exam'|'wait'|'off' } : 방 용도 직접 지정
     waitMode: 'even', // 자습 배치: 'even' 학번순 고르게 | 'fewest' 자습실 수 최소 | 'own' 자기 반 교실 우선
+    crossSeat: false, // 교차 배치: 반 단위 분반은 자기 반 교실에서 시험 보지 않음 (부정행위 방지)
+    crossMap: {}, // 반 → 고사실id : 교차 배치에서 직접 정한 교실 (없으면 한 칸씩 밀기)
     waitCounts: {}, // 'dayId|periodId' → { 고사실id: 인원 } : 자습실 인원 직접 지정 (0 = 사용 안 함)
     seatMode: 'id', // 좌석: 'id' 학번순 | 'random' 무작위
     seatSeed: 1,

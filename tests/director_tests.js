@@ -1,0 +1,164 @@
+/* 감독 배치(평가 총괄) 검증:  node tests/director_tests.js  — 만든 가상 데이터로 실행 */
+const XLSX = require('../app/vendor/xlsx.full.min.js');
+global.XLSX = XLSX;
+for (const f of ['parse', 'state', 'conflict', 'stats', 'autoplan', 'placement', 'floorplan']) require(`../app/js/core/${f}.js`);
+require('../app/js/director/core.js');
+require('../app/js/director/export.js');
+const ExcelJS = require('../app/vendor/exceljs.min.js');
+const TT = globalThis.TT;
+
+let fails = 0;
+const eq = (name, got, want) => {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) fails++;
+  console.log(`${ok ? '✓' : '✗'} ${name}` + (ok ? '' : `  got=${JSON.stringify(got)} want=${JSON.stringify(want)}`));
+};
+
+/** 가상 학년: classes개 반 × 30명, 1~3반만 물리 선택 */
+function gradeProject(grade, classes, schedule) {
+  const rows = [['학년도', '학기', '학년', '편제명', '개설과목(학점)', '개설강의실', '계열/학년/학과', '반', '번호', '성명']];
+  for (let c = 1; c <= classes; c++) for (let n = 1; n <= 30; n++) {
+    rows.push(['2027', '1', grade, '보통', '문학(4)', `${c}(${grade}학년 ${c}반)`, '', c, n, `학생${c}-${n}`]);
+    if (c <= 3) rows.push(['2027', '1', grade, '보통', '물리학Ⅰ(3)', `${c}(${grade}학년 ${c}반)`, '', c, n, `학생${c}-${n}`]);
+  }
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 's');
+  const st = TT.defaultState();
+  TT.applyImport(st, TT.parseWorkbook(new Uint8Array(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })), XLSX), 'fake.xlsx');
+  st.meta.grade = grade;
+  st.rooms.forEach((r) => (r.cap = 35));
+  st.days = [{ id: 'd1', date: '2027-07-01' }, { id: 'd2', date: '2027-07-02' }];
+  st.evalSubjects = { '문학(4)': true, '물리학Ⅰ(3)': true };
+  st.schedule = schedule;
+  return JSON.parse(JSON.stringify(st));
+}
+
+const g1 = gradeProject('1', 6, { 'd1|p1': ['문학(4)'], 'd2|p1': ['물리학Ⅰ(3)'] });
+const g2 = gradeProject('2', 9, { 'd1|p1': ['물리학Ⅰ(3)'], 'd1|p2': ['문학(4)'] });
+const ds = TT.dMigrate(TT.dDefault());
+ds.grades = [{ id: 'ga', grade: '1', project: g1 }, { id: 'gb', grade: '2', project: g2 }];
+TT.dMigrate(ds);
+ds.teachers = Array.from({ length: 40 }, (_, i) => TT.dNewTeacher('교사' + i));
+
+/* ---- 교시 합치기 ---- */
+const slots = TT.dSlots(ds);
+eq('날짜·교시가 같은 학년 시험은 한 교시로', slots.map((s) => [s.dayNo, s.period, [...s.byGrade.keys()].join(',')]),
+  [[1, '1교시', 'ga,gb'], [1, '2교시', 'gb'], [2, '1교시', 'ga']]);
+
+/* ---- 감독 자리 ---- */
+let duties = TT.dDuties(ds, slots);
+const count = (slot, grade, type) => duties.filter((d) => d.slotKey === slot.key && d.gradeId === grade && d.type === type).length;
+const s1 = slots[0];
+eq('1학년 문학: 시험실 6개 → 정 6, 부 6', [count(s1, 'ga', 'main'), count(s1, 'ga', 'sub')], [6, 6]);
+eq('1학년 문학: 복도 6실 / 5개씩 → 2명 (3+3)', duties.filter((d) => d.slotKey === s1.key && d.gradeId === 'ga' && d.type === 'hall').map((d) => d.rooms.length), [3, 3]);
+eq('1학년 문학: 자습 없음', count(s1, 'ga', 'wait'), 0);
+const examN = s1.byGrade.get('gb').rooms.filter((x) => x.kind === 'exam').length;
+const waitN = s1.byGrade.get('gb').rooms.filter((x) => x.kind === 'wait').length;
+eq('2학년 물리: 시험실 + 자습실 = 9개 방', examN + waitN, 9);
+eq('2학년 물리: 자습 감독은 방 3개까지 한 명', duties.filter((d) => d.slotKey === s1.key && d.gradeId === 'gb' && d.type === 'wait').every((d) => d.rooms.length <= 3), true);
+eq('2학년 물리: 자습 감독 수 = ceil(자습실/3)', count(s1, 'gb', 'wait'), Math.ceil(waitN / 3));
+
+/* ---- 구역 직접 나누기 ---- */
+const gb = ds.grades[1];
+const waitRooms = TT.dGroups(ds, s1.key, gb, s1.byGrade.get('gb'), 'wait').rooms.map((r) => r.id);
+ds.groups[TT.dGroupKey(s1.key, 'gb', 'wait')] = waitRooms.map((id) => [id]);
+duties = TT.dDuties(ds);
+eq('자습실 방마다 1명으로 바꾸기', count(s1, 'gb', 'wait'), waitN);
+ds.groups[TT.dGroupKey(s1.key, 'gb', 'wait')] = [waitRooms.slice(1)];
+eq('방 목록이 맞지 않는 저장값은 무시(자동으로)', TT.dGroups(ds, s1.key, gb, s1.byGrade.get('gb'), 'wait').manual, false);
+delete ds.groups[TT.dGroupKey(s1.key, 'gb', 'wait')];
+ds.settings.hallSize = 0;
+eq('복도 감독 0 → 복도 없음', TT.dDuties(ds).filter((d) => d.type === 'hall').length, 0);
+ds.settings.hallSize = 5;
+duties = TT.dDuties(ds);
+
+/* ---- 자동 배치 ---- */
+ds.auto = TT.dAutoAssign(ds, duties);
+let r = TT.dResolve(ds, duties);
+eq('모든 자리 배정, 문제 없음', [r.issues.length, duties.every((d) => r.assign.get(d.key)?.tid)], [0, true]);
+const busy = new Map();
+let double = 0;
+for (const d of duties) {
+  const k = d.slotKey + '|' + r.assign.get(d.key).tid;
+  if (busy.has(k)) double++;
+  busy.set(k, 1);
+}
+eq('한 교시에 한 사람이 두 자리 맡지 않음', double, 0);
+let st = TT.dStats(ds, duties, r.assign);
+const totals = ds.teachers.map((t) => st.get(t.id).total);
+eq(`총 감독 횟수 차이 ≤ 1 (${duties.length}자리 / 40명)`, Math.max(...totals) - Math.min(...totals) <= 1, true);
+const mains = ds.teachers.map((t) => st.get(t.id).main);
+eq('정감독 횟수 차이 ≤ 1', Math.max(...mains) - Math.min(...mains) <= 1, true);
+eq('같은 seed → 같은 결과', JSON.stringify(TT.dAutoAssign(ds, duties)), JSON.stringify(ds.auto));
+
+/* ---- 제외·불가·최대·조정 ---- */
+const [t0, t1, t2, t3] = ds.teachers;
+t0.exclude = true;
+ds.off[t1.id] = Object.fromEntries(slots.map((s) => [s.key, true]));
+t2.max = 1;
+t3.adjust = 5;
+ds.auto = TT.dAutoAssign(ds, duties);
+r = TT.dResolve(ds, duties);
+st = TT.dStats(ds, duties, r.assign);
+eq('감독 제외 교사 0회', st.get(t0.id).total, 0);
+eq('모든 교시 불가 교사 0회', st.get(t1.id).total, 0);
+eq('최대 1회 교사', st.get(t2.id).total <= 1, true);
+eq('조정 +5 교사는 덜 받음', st.get(t3.id).total <= Math.min(...ds.teachers.slice(4).map((t) => st.get(t.id).total)), true);
+
+/* ---- 직접 지정 ---- */
+const d0 = duties[0];
+ds.manual[d0.key] = t0.id;
+r = TT.dResolve(ds, duties);
+eq('직접 지정이 자동보다 먼저', r.assign.get(d0.key), { tid: t0.id, manual: true });
+eq('제외 교사를 직접 지정하면 확인 표시', r.issues.some((i) => i.key === d0.key && i.kind === 'exclude'), true);
+const d1 = duties.find((d) => d.slotKey === d0.slotKey && d.key !== d0.key);
+ds.manual[d1.key] = t0.id;
+eq('같은 교시 두 자리면 겹침 표시', TT.dResolve(ds, duties).issues.some((i) => i.kind === 'double'), true);
+ds.manual = {};
+ds.auto = TT.dAutoAssign(ds, duties);
+
+/* ---- 별도 고사실 전담 ---- */
+g1.rooms.push({ id: 'cv', name: '보건실', type: 'convenience', cls: null, cap: 5 });
+g1.special = { [g1.data.students[0].id]: true };
+g1.schedule = { ...g1.schedule };
+TT.dPlacement(g1); // 캐시 갱신 확인용
+const g1b = JSON.parse(JSON.stringify(g1));
+ds.grades[0].project = g1b;
+ds.teachers[10].fixed = ' 보건 실 ';
+duties = TT.dDuties(ds);
+const conv = duties.filter((d) => d.conv);
+eq('별도 고사실은 정감독만', [conv.length > 0, duties.some((d) => d.type === 'sub' && d.rooms.includes('cv'))], [true, false]);
+ds.auto = TT.dAutoAssign(ds, duties);
+r = TT.dResolve(ds, duties);
+eq('별도 고사실은 전담 교사에게 (띄어쓰기 무시)', conv.map((d) => r.assign.get(d.key).tid === ds.teachers[10].id), conv.map(() => true));
+
+/* ---- 엑셀 ---- */
+ds.title = '2027학년도 1학기 기말고사';
+const wb = TT.dBuildWorkbook(ds, ExcelJS);
+eq('시트: 날짜별 감독표 + 시수표 + 교사별 일정', wb.worksheets.map((w) => w.name), ['1일차 7.1(목)', '2일차 7.2(금)', '감독 시수표', '교사별 감독 일정']);
+const ws = wb.worksheets[0];
+eq('감독표 제목', ws.getCell(1, 1).value, '2027학년도 1학기 기말고사 1일차 감독표');
+const cells = [];
+ws.eachRow((row) => row.eachCell((c) => cells.push(String(c.value ?? ''))));
+eq('감독표에 정·부·복도 줄', ['정', '부', '복도'].every((x) => cells.includes(x)), true);
+const day1 = duties.filter((d) => d.dayKey === slots[0].dayKey);
+const nm = new Map(ds.teachers.map((t) => [t.id, t.name]));
+const placedNames = day1.map((d) => nm.get(r.assign.get(d.key).tid));
+eq('1일차 감독 이름이 모두 감독표에', placedNames.every((n) => cells.includes(n)), true);
+eq('이름 칸 조건부 서식', ws.conditionalFormattings?.length || ws._conditionalFormattings?.length || 0, 1);
+const hs = wb.getWorksheet('감독 시수표');
+let sumRow = null;
+hs.eachRow((row, i) => { if (row.getCell(2).value === '합계') sumRow = i; });
+eq('시수표: 교사 수 + 머리글 4줄 + 합계', sumRow, 4 + ds.teachers.length + 1);
+const totalCol = hs.getRow(4).values.indexOf('합');
+const teacherTotal = (i) => hs.getCell(5 + i, totalCol).value.result || 0;
+st = TT.dStats(ds, duties, r.assign);
+eq('시수표 합계 = 계산 결과', ds.teachers.map((_, i) => teacherTotal(i)), ds.teachers.map((t) => st.get(t.id).total));
+const ts = wb.getWorksheet('교사별 감독 일정');
+eq('교사별 일정: 제외 교사(0회)는 빠짐', ts.rowCount, 2 + ds.teachers.length - 1);
+
+wb.xlsx.writeBuffer().then((buf) => {
+  eq('엑셀 파일 만들기', buf.byteLength > 5000, true);
+  console.log(fails ? `\n실패 ${fails}개` : '\n모두 통과');
+  process.exit(fails ? 1 : 0);
+});

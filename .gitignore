@@ -4,6 +4,7 @@ sample/
 *.xlsm
 *.xls
 시험시간표_*.json
+감독배치_*.json
 ~$*
 .DS_Store
 dist/

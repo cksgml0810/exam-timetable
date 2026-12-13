@@ -1,0 +1,320 @@
+/* 감독 배치 (평가 총괄) — 계산 부분 (화면과 무관, tests/director_tests.js 로 검증)
+ *
+ * 학년 담당이 저장한 프로젝트(.json)를 학년마다 불러와 교시별 배치(시험실·편의반·자습실)를 다시 계산하고,
+ * 교시마다 감독 자리를 만든 뒤 교사에게 공평하게 나눈다.
+ *
+ *   감독 자리(duty)
+ *     시험실  : 정감독(main) 1 + 부감독(sub) 1
+ *     편의반  : 정감독(main) 1 — 전담 교사(teacher.fixed = 방 이름)가 있으면 그 교사
+ *     자습실  : 이웃한 자습실 최대 waitMax개를 1명(wait)   — 직접 묶기/나누기 가능 (dstate.groups)
+ *     복도    : 시험실 hallSize개마다 1명(hall)           — 직접 묶기/나누기·없음 가능 (dstate.groups)
+ *     배치도가 있으면 다른 층의 방끼리는 묶지 않음
+ *   자동 배치: 감독 횟수(정·부·자습·복도 모두 1회, + 조정값)가 적은 교사부터,
+ *             같으면 그 종류(정/부/자습/복도)를 덜 한 교사, 그날 덜 한 교사, 바로 앞 교시에 쉰 교사 순
+ *   직접 지정(dstate.manual)이 자동(dstate.auto)보다 먼저
+ */
+(function (root) {
+  const TT = (root.TT = root.TT || {});
+
+  TT.DUTY_TYPES = { main: '정', sub: '부', wait: '자습', hall: '복도' };
+
+  TT.dDefault = () => ({
+    kind: 'director',
+    version: 1,
+    step: 1,
+    title: '',
+    teachers: [], // { id, name, note, exclude, adjust, max, fixed }
+    grades: [], // { id, grade, fileName, project }
+    off: {}, // 교사id → { 교시key: true } : 감독할 수 없는 교시
+    groups: {}, // '교시key|학년id|wait|hall' → [[고사실id...]...] : 직접 묶은 자습·복도 구역
+    auto: {}, // 감독key → 교사id : 자동 배치 결과
+    manual: {}, // 감독key → 교사id : 직접 지정
+    settings: { waitMax: 3, hallSize: 5, entryMin: 20 },
+    seed: 1,
+  });
+
+  TT.dMigrate = (s) => {
+    const d = TT.dDefault();
+    for (const k of Object.keys(d)) if (s[k] === undefined) s[k] = d[k];
+    s.settings = { ...d.settings, ...(s.settings || {}) };
+    for (const g of s.grades) if (g.project) TT.migrate(g.project);
+    return s;
+  };
+
+  /* ---------- 교사 명단 읽기 (시수표 엑셀: '이름' 열, '기타/비고' 열) ---------- */
+  TT.dParseTeachers = function (u8, XLSX) {
+    XLSX = XLSX || root.XLSX;
+    const wb = XLSX.read(u8, { type: 'array' });
+    let best = null;
+    for (const name of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: '' });
+      for (let r = 0; r < Math.min(rows.length, 15); r++) {
+        const row = rows[r].map((v) => String(v).replace(/\s+/g, ''));
+        const nc = row.findIndex((v) => v === '이름' || v === '성명' || v === '교사명');
+        if (nc < 0) continue;
+        const noteCol = row.findIndex((v) => /기타|비고/.test(v));
+        const list = [];
+        const seen = new Set();
+        for (const rr of rows.slice(r + 1)) {
+          const nm = String(rr[nc] || '').trim();
+          if (!nm || /^\d+$/.test(nm) || /합계|계$/.test(nm) || seen.has(nm)) continue;
+          seen.add(nm);
+          list.push({ name: nm, note: noteCol >= 0 ? String(rr[noteCol] || '').trim() : '' });
+        }
+        if (!best || list.length >= best.list.length) best = { sheet: name, list };
+        break;
+      }
+    }
+    if (!best || !best.list.length) throw new Error("교사 명단을 찾지 못했습니다. '이름' 열이 있는 엑셀 파일인지 확인하세요.");
+    return best;
+  };
+
+  TT.dNewTeacher = (name, note = '') => ({ id: TT.uid('t'), name, note, exclude: false, adjust: 0, max: null, fixed: '' });
+
+  /* ---------- 학년 프로젝트 → 교시별 배치 ---------- */
+  const placeCache = new WeakMap();
+  TT.dPlacement = (project) => {
+    if (!placeCache.has(project)) {
+      const idx = TT.index(project);
+      placeCache.set(project, { idx, pl: TT.placeAll(project, idx), links: TT.planLinks(project) });
+    }
+    return placeCache.get(project);
+  };
+
+  const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+  /** 학년 프로젝트의 교시 → 공통 교시 key ('2026-12-10|1교시' / 날짜가 없으면 '1일차|1교시') */
+  function slotInfo(project, sl) {
+    const di = project.days.findIndex((d) => d.id === sl.dayId);
+    const day = project.days[di];
+    const pi = project.periods.findIndex((p) => p.id === sl.periodId);
+    const p = project.periods[pi];
+    const dayKey = day.date || `${di + 1}일차`;
+    let dayLabel = `${di + 1}일차`;
+    if (day.date) {
+      const dt = new Date(day.date + 'T00:00:00');
+      dayLabel = `${dt.getMonth() + 1}/${dt.getDate()}(${WEEK[dt.getDay()]})`;
+    }
+    return { key: `${dayKey}|${p.name}`, dayKey, dayLabel, period: p.name, time: p.time || '', pi };
+  }
+
+  /** 전체 교시 목록 (날짜·교시순) : { key, dayKey, dayLabel, period, time, byGrade: Map 학년id → 배치 교시 } */
+  TT.dSlots = (ds) => {
+    const map = new Map();
+    for (const g of ds.grades) {
+      const { pl } = TT.dPlacement(g.project);
+      for (const sl of pl.slots) {
+        const info = slotInfo(g.project, sl);
+        if (!map.has(info.key)) map.set(info.key, { ...info, byGrade: new Map() });
+        const x = map.get(info.key);
+        if (!x.time && info.time) x.time = info.time;
+        x.byGrade.set(g.id, sl);
+      }
+    }
+    const days = [...new Set([...map.values()].map((x) => x.dayKey))].sort();
+    const dayNo = new Map(days.map((d, i) => [d, i + 1]));
+    return [...map.values()]
+      .map((x) => ({ ...x, dayNo: dayNo.get(x.dayKey) }))
+      .sort((a, b) => a.dayNo - b.dayNo || a.pi - b.pi || a.period.localeCompare(b.period));
+  };
+
+  /** n개를 최대 m개씩 고르게 나누기: 5개·3 → [3,2], 4개·3 → [2,2] */
+  function chunk(list, m) {
+    if (!list.length) return [];
+    if (!m || m < 1) return [list];
+    const k = Math.ceil(list.length / m);
+    const out = [];
+    let i = 0;
+    for (let g = 0; g < k; g++) {
+      const size = Math.floor(list.length / k) + (g < list.length % k ? 1 : 0);
+      out.push(list.slice(i, i + size));
+      i += size;
+    }
+    return out;
+  }
+
+  /** 자동 구역: 고사실 목록 순서대로, 층이 바뀌면 끊고, 최대 m개씩 */
+  function autoGroups(rooms, m, floorOf) {
+    const runs = [];
+    for (const r of rooms) {
+      const f = floorOf(r.id);
+      if (!runs.length || runs[runs.length - 1].f !== f) runs.push({ f, list: [] });
+      runs[runs.length - 1].list.push(r.id);
+    }
+    return runs.flatMap((run) => chunk(run.list, m));
+  }
+
+  TT.dGroupKey = (slotKey, gradeId, kind) => `${slotKey}|${gradeId}|${kind}`;
+
+  /** 자습·복도 구역: 직접 정한 묶음이 지금 방들과 꼭 맞으면 그대로, 아니면 자동 */
+  TT.dGroups = (ds, slotKey, g, sl, kind) => {
+    const { links } = TT.dPlacement(g.project);
+    const order = new Map(g.project.rooms.map((r, i) => [r.id, i]));
+    const rooms = sl.rooms.filter((x) => (kind === 'wait' ? x.kind === 'wait' : x.kind === 'exam')).map((x) => x.room)
+      .sort((a, b) => order.get(a.id) - order.get(b.id));
+    const ids = new Set(rooms.map((r) => r.id));
+    const saved = ds.groups[TT.dGroupKey(slotKey, g.id, kind)];
+    if (saved) {
+      const flat = saved.flat();
+      const ok = flat.length === ids.size && flat.every((id) => ids.has(id)) && new Set(flat).size === flat.length;
+      if (ok) return { groups: saved.filter((x) => x.length), manual: true, rooms };
+    }
+    const m = kind === 'wait' ? ds.settings.waitMax : ds.settings.hallSize;
+    if (kind === 'hall' && !(m > 0)) return { groups: [], manual: false, rooms };
+    const floorOf = (id) => links.get(id)?.floor.id || '';
+    return { groups: autoGroups(rooms, m, floorOf), manual: false, rooms };
+  };
+
+  /** 모든 감독 자리 */
+  TT.dDuties = (ds, slots = TT.dSlots(ds)) => {
+    const out = [];
+    for (const s of slots) {
+      for (const g of ds.grades) {
+        const sl = s.byGrade.get(g.id);
+        if (!sl) continue;
+        const roomName = new Map(g.project.rooms.map((r) => [r.id, r.name]));
+        const base = { slotKey: s.key, dayKey: s.dayKey, gradeId: g.id };
+        const order = new Map(g.project.rooms.map((r, i) => [r.id, i]));
+        const used = sl.rooms.filter((x) => x.kind === 'exam' || x.kind === 'conv').sort((a, b) => order.get(a.room.id) - order.get(b.room.id));
+        for (const x of used) {
+          out.push({ ...base, key: `${s.key}|${g.id}|main|${x.room.id}`, type: 'main', rooms: [x.room.id], label: x.room.name, conv: x.kind === 'conv' });
+          if (x.kind === 'exam') out.push({ ...base, key: `${s.key}|${g.id}|sub|${x.room.id}`, type: 'sub', rooms: [x.room.id], label: x.room.name });
+        }
+        for (const kind of ['wait', 'hall']) {
+          for (const grp of TT.dGroups(ds, s.key, g, sl, kind).groups) {
+            out.push({ ...base, key: `${s.key}|${g.id}|${kind}|${grp[0]}`, type: kind, rooms: grp, label: grp.map((id) => roomName.get(id)).join('·') });
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  function rng(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const convName = (ds, d) => {
+    const g = ds.grades.find((x) => x.id === d.gradeId);
+    return g?.project.rooms.find((r) => r.id === d.rooms[0])?.name || '';
+  };
+  const norm = (s) => String(s || '').replace(/\s+/g, '');
+
+  /** 자동 배치 → { 감독key: 교사id } (직접 지정한 자리는 빼고) */
+  TT.dAutoAssign = (ds, duties = TT.dDuties(ds)) => {
+    const slots = [...new Set(duties.map((d) => d.slotKey))];
+    const all = TT.dSlots(ds);
+    const slotIndex = new Map(all.map((s, i) => [s.key, i]));
+    const prevOf = new Map(all.map((s, i) => [s.key, i > 0 && all[i - 1].dayKey === s.dayKey ? all[i - 1].key : null]));
+    slots.sort((a, b) => slotIndex.get(a) - slotIndex.get(b));
+    const teachers = ds.teachers.filter((t) => !t.exclude);
+    const rnd = rng(ds.seed || 1);
+    const tie = new Map(teachers.map((t) => [t.id, rnd()]));
+    const total = new Map(teachers.map((t) => [t.id, +t.adjust || 0]));
+    const done = new Map(teachers.map((t) => [t.id, 0])); // 이번 시험 감독 수 (최대 횟수 비교)
+    const byType = new Map(teachers.map((t) => [t.id, { main: 0, sub: 0, wait: 0, hall: 0 }]));
+    const byDay = new Map(teachers.map((t) => [t.id, {}]));
+    const busy = new Map(); // 교시key → Set(교사id)
+    const add = (tid, d) => {
+      if (!total.has(tid)) return;
+      total.set(tid, total.get(tid) + 1);
+      done.set(tid, done.get(tid) + 1);
+      byType.get(tid)[d.type]++;
+      const day = byDay.get(tid);
+      day[d.dayKey] = (day[d.dayKey] || 0) + 1;
+      if (!busy.has(d.slotKey)) busy.set(d.slotKey, new Set());
+      busy.get(d.slotKey).add(tid);
+    };
+    const valid = new Set(ds.teachers.map((t) => t.id));
+    for (const d of duties) if (ds.manual[d.key] && valid.has(ds.manual[d.key])) add(ds.manual[d.key], d);
+
+    const out = {};
+    // 종류별 비율: 교사마다 (그 종류 횟수 − 비율 × 총 횟수)가 작은 쪽을 먼저 → 정·부·자습·복도가 고르게 섞임
+    const ratio = {};
+    for (const k of Object.keys(TT.DUTY_TYPES)) ratio[k] = duties.filter((d) => d.type === k).length / Math.max(1, duties.length);
+    const lack = (tid, type) => byType.get(tid)[type] - ratio[type] * (done.get(tid) + 1);
+    const TYPE_ORDER = { main: 0, sub: 1, wait: 2, hall: 3 };
+    for (const sk of slots) {
+      // 전담 편의반 먼저, 나머지는 정·부·자습·복도를 번갈아 (한 종류가 먼저 몰리지 않게)
+      const rest = duties.filter((d) => d.slotKey === sk && !(ds.manual[d.key] && valid.has(ds.manual[d.key])));
+      const seq = {};
+      const list = rest.map((d) => ({ d, n: (seq[d.type] = (seq[d.type] || 0) + 1) }))
+        .sort((a, b) => (b.d.conv ? 1 : 0) - (a.d.conv ? 1 : 0) || a.n - b.n || TYPE_ORDER[a.d.type] - TYPE_ORDER[b.d.type])
+        .map((x) => x.d);
+      const prevKey = prevOf.get(sk);
+      const can = (t) => !(ds.off[t.id] || {})[sk] && !(busy.get(sk) || new Set()).has(t.id) && (t.max == null || t.max === '' || done.get(t.id) < +t.max);
+      for (const d of list) {
+        let pick = null;
+        if (d.conv) {
+          const nm = norm(convName(ds, d));
+          pick = teachers.find((t) => t.fixed && norm(t.fixed) === nm && can(t)) || null;
+        }
+        if (!pick) {
+          const cands = teachers.filter(can);
+          const prevBusy = (t) => (prevKey && busy.get(prevKey)?.has(t.id) ? 1 : 0);
+          cands.sort((a, b) => total.get(a.id) - total.get(b.id)
+            || lack(a.id, d.type) - lack(b.id, d.type)
+            || (byDay.get(a.id)[d.dayKey] || 0) - (byDay.get(b.id)[d.dayKey] || 0)
+            || prevBusy(a) - prevBusy(b)
+            || tie.get(a.id) - tie.get(b.id));
+          pick = cands[0] || null;
+        }
+        if (pick) { out[d.key] = pick.id; add(pick.id, d); }
+      }
+    }
+    return out;
+  };
+
+  /** 지금 배정 (직접 > 자동) + 확인할 것 */
+  TT.dResolve = (ds, duties = TT.dDuties(ds)) => {
+    const valid = new Map(ds.teachers.map((t) => [t.id, t]));
+    const assign = new Map();
+    for (const d of duties) {
+      const m = ds.manual[d.key];
+      const a = ds.auto[d.key];
+      const tid = m && valid.has(m) ? m : a && valid.has(a) ? a : null;
+      assign.set(d.key, { tid, manual: !!(m && valid.has(m)) });
+    }
+    const issues = [];
+    const seen = new Map();
+    for (const d of duties) {
+      const { tid } = assign.get(d.key);
+      if (!tid) { issues.push({ key: d.key, kind: 'empty', text: '감독 미배정' }); continue; }
+      const t = valid.get(tid);
+      const k = d.slotKey + '|' + tid;
+      if (seen.has(k)) issues.push({ key: d.key, kind: 'double', text: `${t.name}: 같은 교시에 감독 두 곳` });
+      seen.set(k, d.key);
+      if (t.exclude) issues.push({ key: d.key, kind: 'exclude', text: `${t.name}: 감독 제외 교사` });
+      if ((ds.off[tid] || {})[d.slotKey]) issues.push({ key: d.key, kind: 'off', text: `${t.name}: 감독할 수 없는 교시` });
+    }
+    return { assign, issues };
+  };
+
+  /** 교사별 집계: { 교사id: { main, sub, wait, hall, total(+조정 제외), bySlot: { 교시key: duty } } } */
+  TT.dStats = (ds, duties, assign) => {
+    const st = new Map(ds.teachers.map((t) => [t.id, { main: 0, sub: 0, wait: 0, hall: 0, total: 0, bySlot: {} }]));
+    for (const d of duties) {
+      const tid = assign.get(d.key)?.tid;
+      if (!tid || !st.has(tid)) continue;
+      const x = st.get(tid);
+      x[d.type]++;
+      x.total++;
+      (x.bySlot[d.slotKey] = x.bySlot[d.slotKey] || []).push(d);
+    }
+    return st;
+  };
+
+  /** 방 하나의 '실제 응시 학반' 표시: 학생들의 반 (예: '3반', '3·4반', '7개 반') */
+  TT.dRoomClasses = (g, x) => {
+    const { idx } = TT.dPlacement(g.project);
+    const cls = [...new Set(x.students.map((s) => idx.studentById.get(s.id)?.cls).filter((c) => c != null))].sort((a, b) => a - b);
+    if (!cls.length) return '';
+    return cls.length <= 3 ? cls.join('·') + '반' : `${cls.length}개 반`;
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

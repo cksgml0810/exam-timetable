@@ -1,0 +1,296 @@
+/* 감독 배치 엑셀: 날짜별 감독표 · 감독 시수표 · 교사별 감독 일정 */
+(function (root) {
+  const TT = (root.TT = root.TT || {});
+
+  const thin = { style: 'thin', color: { argb: 'FF9CA3AF' } };
+  const BORDER = { top: thin, left: thin, bottom: thin, right: thin };
+  const FILL = (argb) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
+  const C = { head: 'FFE5E7EB', grade: 'FFDBE4FF', wait: 'FFE0F2FE', conv: 'FFFEF3E2', exam: 'FFFFFFFF', input: 'FFFFF7CC', manual: 'FFF3F4F6' };
+
+  function put(ws, r, c, v, o = {}) {
+    const cell = ws.getCell(r, c);
+    cell.value = v;
+    cell.alignment = { horizontal: o.align || 'center', vertical: 'middle', wrapText: true };
+    cell.font = { name: '맑은 고딕', size: o.size || 10, bold: !!o.bold, color: o.color ? { argb: o.color } : undefined };
+    if (o.fill) cell.fill = FILL(o.fill);
+    if (o.border !== false) cell.border = BORDER;
+    return cell;
+  }
+  function merge(ws, r1, c1, r2, c2) {
+    if (r1 === r2 && c1 === c2) return;
+    ws.mergeCells(r1, c1, r2, c2);
+  }
+  /** 병합할 칸 모두에 테두리 (병합 후 바깥 선이 끊기지 않게) */
+  function box(ws, r1, c1, r2, c2, v, o) {
+    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) put(ws, r, c, r === r1 && c === c1 ? v : null, o);
+    merge(ws, r1, c1, r2, c2);
+  }
+  const minus = (time, min) => {
+    const m = String(time || '').match(/(\d{1,2}):(\d{2})/);
+    if (!m) return '';
+    const t = +m[1] * 60 + +m[2] - min;
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  };
+
+  function context(ds) {
+    const slots = TT.dSlots(ds);
+    const duties = TT.dDuties(ds, slots);
+    const { assign } = TT.dResolve(ds, duties);
+    const stats = TT.dStats(ds, duties, assign);
+    const names = new Map(ds.teachers.map((t) => [t.id, t.name]));
+    const nameOf = (d) => (d && assign.get(d.key)?.tid ? names.get(assign.get(d.key).tid) : '');
+    return { slots, duties, assign, stats, nameOf, title: TT.dExamTitle ? TT.dExamTitle(ds) : ds.title };
+  }
+
+  /* ---------- 날짜별 감독표 ---------- */
+  function sheetDay(wb, ds, ctx, dayKey) {
+    const daySlots = ctx.slots.filter((s) => s.dayKey === dayKey);
+    const first = daySlots[0];
+    const ws = wb.addWorksheet(`${first.dayNo}일차 ${first.dayLabel.replace(/[/\\?*[\]:]/g, '.')}`.slice(0, 31));
+    // 학년마다 그날 가장 많이 쓰는 방 수만큼 열을 잡음 (학년 칸 위치를 교시마다 같게)
+    const grades = ds.grades.filter((g) => daySlots.some((s) => s.byGrade.has(g.id)));
+    const colsOf = (s, g) => {
+      const sl = s.byGrade.get(g.id);
+      if (!sl) return [];
+      const order = new Map(g.project.rooms.map((r, i) => [r.id, i]));
+      return sl.rooms.filter((x) => x.kind !== 'empty').sort((a, b) => order.get(a.room.id) - order.get(b.room.id));
+    };
+    const width = new Map(grades.map((g) => [g.id, Math.max(1, ...daySlots.map((s) => colsOf(s, g).length))]));
+    const start = new Map();
+    let c0 = 4;
+    for (const g of grades) { start.set(g.id, c0); c0 += width.get(g.id); }
+    const last = c0 - 1;
+    ws.getColumn(1).width = 11; ws.getColumn(2).width = 8; ws.getColumn(3).width = 6;
+    for (let c = 4; c <= last; c++) ws.getColumn(c).width = 8.5;
+
+    // 제목 + 이름 넣는 칸 (넣으면 그 선생님 칸이 칠해짐)
+    const inputCol = last;
+    box(ws, 1, 1, 1, Math.max(3, last - 4), `${ctx.title ? ctx.title + ' ' : ''}${first.dayNo}일차 감독표`, { bold: true, size: 16, border: false, align: 'left' });
+    if (last - 3 >= 4) box(ws, 1, last - 3, 1, inputCol - 1, '본인 이름 →', { bold: true, border: false, align: 'right' });
+    put(ws, 1, inputCol, '', { fill: C.input, bold: true, size: 11 });
+    ws.getRow(1).height = 30;
+    // 별도 고사실 학생
+    const conv = new Map();
+    for (const s of daySlots) {
+      for (const g of grades) {
+        const sl = s.byGrade.get(g.id);
+        if (!sl) continue;
+        const { idx } = TT.dPlacement(g.project);
+        for (const x of sl.rooms.filter((y) => y.kind === 'conv')) {
+          const k = x.room.name;
+          if (!conv.has(k)) conv.set(k, new Map());
+          x.students.forEach((st) => conv.get(k).set(st.id, idx.studentById.get(st.id)?.name || ''));
+        }
+      }
+    }
+    const convText = [...conv].map(([room, m]) => `(${room} ${m.size}명) ${[...m].map(([id, nm]) => `${id} ${nm}`).join(', ')}`).join(' / ');
+    box(ws, 2, 1, 2, 3, first.dayLabel, { bold: true, size: 12, border: false, align: 'left' });
+    if (convText && last >= 4) box(ws, 2, 4, 2, last, `* 별도 고사실(총 ${[...conv.values()].reduce((t, m) => t + m.size, 0)}명): ${convText}`, { border: false, align: 'left', size: 9 });
+    ws.getRow(2).height = 22;
+
+    const dutyAt = (s, type, gid, rid) => ctx.duties.find((d) => d.slotKey === s.key && d.gradeId === gid && d.type === type && d.rooms.includes(rid));
+    let r = 4;
+    const nameCells = [];
+    for (const s of daySlots) {
+      // 학년 머리글
+      put(ws, r, 3, '구분', { bold: true, fill: C.head });
+      box(ws, r, 1, r, 2, '', { fill: C.head });
+      for (const g of grades) box(ws, r, start.get(g.id), r, start.get(g.id) + width.get(g.id) - 1, `${g.grade}학년`, { bold: true, fill: C.grade, size: 11 });
+      const rRoom = r + 1, rCls = r + 2, rSubj = r + 3, rMain = r + 4, rSub = r + 5, rHall = r + 6;
+      box(ws, rRoom, 1, rCls, 1, s.period, { bold: true, size: 12 });
+      box(ws, rRoom, 2, rRoom, 3, '고사실 및 자습실', { bold: true, fill: C.head, size: 9 });
+      box(ws, rCls, 2, rCls, 3, '실제 응시 학반', { bold: true, fill: C.head, size: 9 });
+      box(ws, rSubj, 1, rHall, 1, s.time ? `${s.time.replace('~', '-\n')}` : '', { size: 9 });
+      put(ws, rSubj, 2, '입실 시간', { size: 9, fill: C.head });
+      box(ws, rMain, 2, rHall, 2, minus(s.time, ds.settings.entryMin), { bold: true });
+      put(ws, rSubj, 3, '과목', { bold: true, fill: C.head, size: 9 });
+      put(ws, rMain, 3, '정', { bold: true, fill: C.head });
+      put(ws, rSub, 3, '부', { bold: true, fill: C.head });
+      put(ws, rHall, 3, '복도', { bold: true, fill: C.head });
+      for (const g of grades) {
+        const cols = colsOf(s, g);
+        const base = start.get(g.id);
+        const w = width.get(g.id);
+        for (let k = 0; k < w; k++) for (const rr of [rRoom, rCls, rSubj, rMain, rSub, rHall]) put(ws, rr, base + k, null, { fill: k < cols.length ? undefined : 'FFF9FAFB' });
+        const fillOf = (x) => (x.kind === 'wait' ? C.wait : x.kind === 'conv' ? C.conv : undefined);
+        cols.forEach((x, k) => {
+          const nm = x.room.type === 'class' && /^\d+-\d+$/.test(x.room.name) ? `${x.room.cls}반` : x.room.name;
+          put(ws, rRoom, base + k, nm, { bold: true, fill: fillOf(x) || C.head });
+          put(ws, rCls, base + k, TT.dRoomClasses(g, x), { size: 9, fill: fillOf(x) });
+        });
+        // 과목 (같은 글자 이어지면 합침)
+        const subj = (x) => (x.kind === 'exam' ? `<${[...new Set(x.sections.map((q) => TT.shortName(q.subject)))].join(', ')}>` : x.kind === 'wait' ? '자습' : `<${[...new Set(x.students.map((q) => TT.shortName(q.subject)))].join(', ')}>`);
+        for (let k = 0; k < cols.length;) {
+          let n = 1;
+          while (k + n < cols.length && subj(cols[k + n]) === subj(cols[k])) n++;
+          box(ws, rSubj, base + k, rSubj, base + k + n - 1, subj(cols[k]), { bold: cols[k].kind !== 'wait', fill: fillOf(cols[k]), size: 9 });
+          k += n;
+        }
+        // 정·부 / 자습(세 줄 합침)
+        for (let k = 0; k < cols.length;) {
+          const x = cols[k];
+          if (x.kind === 'wait') {
+            const d = dutyAt(s, 'wait', g.id, x.room.id);
+            let n = 1;
+            while (k + n < cols.length && cols[k + n].kind === 'wait' && dutyAt(s, 'wait', g.id, cols[k + n].room.id) === d) n++;
+            box(ws, rMain, base + k, rHall, base + k + n - 1, ctx.nameOf(d), { bold: true, size: 11, fill: C.wait });
+            nameCells.push([rMain, base + k]);
+            k += n;
+            continue;
+          }
+          put(ws, rMain, base + k, ctx.nameOf(dutyAt(s, 'main', g.id, x.room.id)), { bold: true, size: 10, fill: fillOf(x) });
+          nameCells.push([rMain, base + k]);
+          if (x.kind === 'exam') { put(ws, rSub, base + k, ctx.nameOf(dutyAt(s, 'sub', g.id, x.room.id)), { size: 10 }); nameCells.push([rSub, base + k]); }
+          k++;
+        }
+        // 복도 (같은 구역 이어지면 합침)
+        for (let k = 0; k < cols.length;) {
+          const x = cols[k];
+          if (x.kind !== 'exam') { k++; continue; }
+          const d = dutyAt(s, 'hall', g.id, x.room.id);
+          let n = 1;
+          while (d && k + n < cols.length && cols[k + n].kind === 'exam' && dutyAt(s, 'hall', g.id, cols[k + n].room.id) === d) n++;
+          if (d) { box(ws, rHall, base + k, rHall, base + k + n - 1, ctx.nameOf(d), { size: 10 }); nameCells.push([rHall, base + k]); }
+          k += n;
+        }
+      }
+      [r, rRoom, rCls, rSubj].forEach((rr) => (ws.getRow(rr).height = 20));
+      [rMain, rSub, rHall].forEach((rr) => (ws.getRow(rr).height = 24));
+      ws.getRow(rRoom).height = 28;
+      r = rHall + 2;
+    }
+    // 이름을 넣으면 그 선생님 칸 칠하기
+    const inputRef = `$${ws.getColumn(inputCol).letter}$1`;
+    const tl = ws.getCell(5, 4).address;
+    ws.addConditionalFormatting({
+      ref: `${tl}:${ws.getCell(r, last).address}`,
+      rules: [{ type: 'expression', priority: 1, formulae: [`AND(${inputRef}<>"",${tl}=${inputRef})`], style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFFFE066' } }, font: { bold: true, color: { argb: 'FFB91C1C' } } } }],
+    });
+    ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1, margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 }, horizontalCentered: true };
+    void nameCells;
+    return ws;
+  }
+
+  /* ---------- 감독 시수표 ---------- */
+  function sheetHours(wb, ds, ctx) {
+    const ws = wb.addWorksheet('감독 시수표');
+    const ab = { main: '정', sub: '부', wait: '자습', hall: '복도' };
+    // 교시마다 그 교시에 있는 감독 종류만 열로
+    const cols = [];
+    for (const s of ctx.slots) {
+      const types = Object.keys(ab).filter((t) => ctx.duties.some((d) => d.slotKey === s.key && d.type === t));
+      types.forEach((t) => cols.push({ s, t }));
+    }
+    const c0 = 3;
+    const cEnd = c0 + cols.length - 1;
+    const cSum = cEnd + 1;
+    box(ws, 1, 1, 1, cSum + 7, `[${ctx.title ? ctx.title + ' ' : ''}감독 시수표]`, { bold: true, size: 14, border: false, align: 'left' });
+    box(ws, 2, 1, 4, 1, '순번', { bold: true, fill: C.head });
+    box(ws, 2, 2, 4, 2, '이름', { bold: true, fill: C.head });
+    // 날짜 / 교시 / 종류 머리글
+    let i = 0;
+    while (i < cols.length) {
+      let n = 1;
+      while (i + n < cols.length && cols[i + n].s.dayKey === cols[i].s.dayKey) n++;
+      box(ws, 2, c0 + i, 2, c0 + i + n - 1, cols[i].s.dayLabel, { bold: true, fill: C.grade });
+      let j = i;
+      while (j < i + n) {
+        let m = 1;
+        while (j + m < i + n && cols[j + m].s.key === cols[j].s.key) m++;
+        box(ws, 3, c0 + j, 3, c0 + j + m - 1, cols[j].s.period, { bold: true, fill: C.head, size: 9 });
+        j += m;
+      }
+      i += n;
+    }
+    cols.forEach((x, k) => put(ws, 4, c0 + k, ab[x.t], { size: 9, fill: x.t === 'wait' ? C.wait : C.head }));
+    box(ws, 2, cSum, 3, cSum + 4, '감독 시수 합', { bold: true, fill: C.grade });
+    ['정', '부', '자습', '복도', '합'].forEach((t, k) => put(ws, 4, cSum + k, t, { bold: true, fill: C.head }));
+    box(ws, 2, cSum + 5, 4, cSum + 5, '조정\n(이월·혜택)', { bold: true, fill: C.head, size: 9 });
+    box(ws, 2, cSum + 6, 4, cSum + 6, '최종', { bold: true, fill: C.head });
+    box(ws, 2, cSum + 7, 4, cSum + 7, '비고', { bold: true, fill: C.head });
+    let r = 5;
+    ds.teachers.forEach((t, n) => {
+      const st = ctx.stats.get(t.id);
+      put(ws, r, 1, n + 1);
+      put(ws, r, 2, t.name, { bold: true });
+      cols.forEach((x, k) => {
+        const has = (st.bySlot[x.s.key] || []).filter((d) => d.type === x.t).length;
+        put(ws, r, c0 + k, has || null, { fill: has ? (x.t === 'wait' ? C.wait : 'FFEEF2FF') : undefined });
+      });
+      const L = (c) => ws.getColumn(c).letter;
+      // 종류별 합계는 수식으로 (엑셀에서 손으로 고쳐도 다시 계산되도록)
+      ['main', 'sub', 'wait', 'hall'].forEach((type, k) => {
+        const refs = cols.map((x, kk) => (x.t === type ? `${L(c0 + kk)}${r}` : null)).filter(Boolean);
+        put(ws, r, cSum + k, refs.length ? { formula: `SUM(${refs.join(',')})`, result: st[type] } : 0);
+      });
+      put(ws, r, cSum + 4, { formula: `SUM(${L(cSum)}${r}:${L(cSum + 3)}${r})`, result: st.total }, { bold: true });
+      put(ws, r, cSum + 5, +t.adjust || null);
+      put(ws, r, cSum + 6, { formula: `${L(cSum + 4)}${r}+N(${L(cSum + 5)}${r})`, result: st.total + (+t.adjust || 0) }, { bold: true });
+      put(ws, r, cSum + 7, [t.exclude ? '감독 제외' : '', t.fixed ? `${t.fixed} 전담` : '', t.max != null && t.max !== '' ? `최대 ${t.max}회` : '', t.note || ''].filter(Boolean).join(', '), { align: 'left', size: 9 });
+      if (t.exclude) for (let c = 1; c <= cSum + 7; c++) ws.getCell(r, c).font = { name: '맑은 고딕', size: 9, color: { argb: 'FF9CA3AF' } };
+      r++;
+    });
+    // 합계 줄
+    put(ws, r, 1, '', { fill: C.head });
+    put(ws, r, 2, '합계', { bold: true, fill: C.head });
+    for (let c = c0; c <= cSum + 6; c++) {
+      const L = ws.getColumn(c).letter;
+      put(ws, r, c, { formula: `SUM(${L}5:${L}${r - 1})` }, { bold: true, fill: C.head });
+    }
+    put(ws, r, cSum + 7, '', { fill: C.head });
+    ws.getColumn(1).width = 5; ws.getColumn(2).width = 9;
+    for (let c = c0; c <= cEnd; c++) ws.getColumn(c).width = 4.2;
+    for (let c = cSum; c <= cSum + 6; c++) ws.getColumn(c).width = 6;
+    ws.getColumn(cSum + 7).width = 30;
+    ws.views = [{ state: 'frozen', xSplit: 2, ySplit: 4 }];
+    ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '2:4', margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 } };
+    return ws;
+  }
+
+  /* ---------- 교사별 감독 일정 ---------- */
+  function sheetTeacher(wb, ds, ctx) {
+    const ws = wb.addWorksheet('교사별 감독 일정');
+    const days = [...new Set(ctx.slots.map((s) => s.dayKey))];
+    const slotOf = new Map(ctx.slots.map((s) => [s.key, s]));
+    box(ws, 1, 1, 1, days.length + 3, `${ctx.title ? ctx.title + ' ' : ''}교사별 감독 일정`, { bold: true, size: 14, border: false, align: 'left' });
+    put(ws, 2, 1, '순번', { bold: true, fill: C.head });
+    put(ws, 2, 2, '이름', { bold: true, fill: C.head });
+    put(ws, 2, 3, '횟수', { bold: true, fill: C.head });
+    days.forEach((d, k) => put(ws, 2, 4 + k, ctx.slots.find((s) => s.dayKey === d).dayLabel, { bold: true, fill: C.grade }));
+    let r = 3;
+    ds.teachers.filter((t) => !t.exclude || ctx.stats.get(t.id).total).forEach((t, n) => {
+      const st = ctx.stats.get(t.id);
+      put(ws, r, 1, n + 1);
+      put(ws, r, 2, t.name, { bold: true });
+      put(ws, r, 3, st.total);
+      let lines = 1;
+      days.forEach((d, k) => {
+        const list = Object.entries(st.bySlot).filter(([sk]) => slotOf.get(sk).dayKey === d).flatMap(([sk, arr]) => arr.map((x) => ({ s: slotOf.get(sk), x })));
+        list.sort((a, b) => ctx.slots.indexOf(a.s) - ctx.slots.indexOf(b.s));
+        const text = list.map(({ s, x }) => {
+          const g = ds.grades.find((y) => y.id === x.gradeId);
+          return `${s.period} ${TT.DUTY_TYPES[x.type]} ${g.grade}학년 ${x.label}`;
+        }).join('\n');
+        lines = Math.max(lines, list.length);
+        put(ws, r, 4 + k, text, { align: 'left', size: 9 });
+      });
+      ws.getRow(r).height = Math.max(18, lines * 14 + 4);
+      r++;
+    });
+    ws.getColumn(1).width = 5; ws.getColumn(2).width = 9; ws.getColumn(3).width = 5;
+    days.forEach((d, k) => (ws.getColumn(4 + k).width = 24));
+    ws.views = [{ state: 'frozen', xSplit: 2, ySplit: 2 }];
+    ws.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '2:2', margins: { left: 0.4, right: 0.4, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 } };
+    return ws;
+  }
+
+  TT.dBuildWorkbook = (ds, ExcelJS, sel = { sheets: true, hours: true, teacher: true }) => {
+    ExcelJS = ExcelJS || root.ExcelJS;
+    const wb = new ExcelJS.Workbook();
+    const ctx = context(ds);
+    if (sel.sheets) for (const day of [...new Set(ctx.slots.map((s) => s.dayKey))]) sheetDay(wb, ds, ctx, day);
+    if (sel.hours) sheetHours(wb, ds, ctx);
+    if (sel.teacher) sheetTeacher(wb, ds, ctx);
+    return wb;
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

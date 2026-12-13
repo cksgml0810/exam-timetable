@@ -6,20 +6,34 @@
   const { h } = TT;
   const steps = [];
 
-  /** step: { n, title, desc, render(state, idx) → Node, status(state, idx) → {kind, text} } */
+  /** step: { n, title, desc, render(state, idx) → Node, status(state, idx) → {kind, text}, mode: 'grade'|'director' } */
   TT.registerStep = (step) => {
-    steps.push(step);
+    steps.push({ mode: 'grade', ...step });
     steps.sort((a, b) => a.n - b.n);
   };
 
-  TT.go = (n) => TT.store.update((s) => (s.step = n));
+  /* 모드: 'grade' 학년 배치(학년 담당) | 'director' 감독 배치(평가 총괄) */
+  TT.getMode = () => { try { return localStorage.getItem('tt.mode') || 'grade'; } catch (e) { return 'grade'; } };
+  TT.setMode = (m) => { try { localStorage.setItem('tt.mode', m); } catch (e) { /* 저장 못 해도 이번 화면은 바뀜 */ } TT._mode = m; TT._keepScroll = false; render(); };
+  const mode = () => TT._mode || TT.getMode();
+  const modeSteps = () => steps.filter((st) => st.mode === mode());
+
+  TT.go = (n) => (mode() === 'director' ? TT.dstore : TT.store).update((s) => (s.step = n));
+
+  function modeSwitch() {
+    return h('div.mode-switch',
+      h('button' + (mode() === 'grade' ? '.on' : ''), { onclick: () => TT.setMode('grade'), title: '학년 담당: 시험실·자습실 배치' }, '학년 배치'),
+      h('button' + (mode() === 'director' ? '.on' : ''), { onclick: () => TT.setMode('director'), title: '평가 총괄: 감독 배치' }, '감독 배치'));
+  }
 
   function sidebar(state, idx) {
+    const director = mode() === 'director';
     return h('nav.sidebar',
-      h('div.brand', h('div.logo', '시'), h('div', h('strong', '시험 시간표'), h('small', '고사 시간표 · 고사실 배치'))),
-      h('ol.steps', steps.map((st) => {
+      h('div.brand', h('div.logo', director ? '감' : '시'), h('div', h('strong', '시험 시간표'), h('small', director ? '감독 배치 · 평가 총괄' : '고사 시간표 · 고사실 배치'))),
+      modeSwitch(),
+      h('ol.steps', modeSteps().map((st) => {
         const status = st.status ? st.status(state, idx) : null;
-        const locked = st.n > 1 && !state.data;
+        const locked = director ? false : st.n > 1 && !state.data;
         return h('li', {
           class: [state.step === st.n ? 'active' : '', locked ? 'locked' : ''].join(' '),
           onclick: () => !locked && TT.go(st.n),
@@ -29,7 +43,7 @@
         status ? h('span.dot.' + status.kind, { title: status.text }) : null);
       })),
       h('div.sidebar-foot',
-        h('small', state.data ? `${state.data.fileName}` : '데이터 없음'),
+        h('small', director ? `교사 ${state.teachers.length}명 · ${state.grades.map((g) => g.grade + '학년').join(', ') || '학년 배치 없음'}` : state.data ? `${state.data.fileName}` : '데이터 없음'),
         h('small', TT.store.savedAt ? `자동 저장됨 ${TT.store.savedAt.toLocaleTimeString('ko-KR')}` : '')));
   }
 
@@ -69,23 +83,25 @@
   }
 
   function render() {
-    const state = TT.store.state;
-    const idx = TT.index(state);
-    if (!state.data) state.step = 1;
-    const step = steps.find((s) => s.n === state.step) || steps[0];
+    const director = mode() === 'director';
+    const state = director ? TT.dstore.state : TT.store.state;
+    const idx = director ? null : TT.index(state);
+    if (!director && !state.data) state.step = 1;
+    const list = modeSteps();
+    const step = list.find((s) => s.n === state.step) || list[0];
     const app = document.getElementById('app');
     const scroll = document.querySelector('main.content')?.scrollTop || 0;
     const focusId = document.activeElement?.id;
     app.replaceChildren(
       sidebar(state, idx),
       h('div.main',
-        topbar(state),
+        director ? TT.directorTopbar(state) : topbar(state),
         h('main.content',
           h('div.page-head',
             h('div', h('div.eyebrow', `${step.n}단계`), h('h1', step.title), step.desc ? h('p.desc', step.desc) : null),
             h('div.page-nav',
               step.n > 1 ? h('button.btn.ghost', { onclick: () => TT.go(step.n - 1) }, '← 이전') : null,
-              step.n < steps.length && state.data ? h('button.btn.primary', { onclick: () => TT.go(step.n + 1) }, '다음 단계 →') : null)),
+              step.n < list.length && (director || state.data) ? h('button.btn.primary', { onclick: () => TT.go(step.n + 1) }, '다음 단계 →') : null)),
           step.render(state, idx))));
     const main = document.querySelector('main.content');
     if (main && TT._keepScroll) main.scrollTop = scroll;
@@ -96,12 +112,15 @@
   TT.render = render;
   TT.start = () => {
     TT.store.load();
-    TT.store.subscribe((s) => {
-      if (TT._lastStep !== s.step) TT._keepScroll = false;
-      TT._lastStep = s.step;
-      render();
-    });
-    TT._lastStep = TT.store.state.step;
+    TT.dstore.load();
+    for (const st of [TT.store, TT.dstore]) {
+      st.subscribe((s) => {
+        if (TT._lastStep !== s.step) TT._keepScroll = false;
+        TT._lastStep = s.step;
+        render();
+      });
+    }
+    TT._lastStep = (mode() === 'director' ? TT.dstore : TT.store).state.step;
     render();
   };
 })(window);

@@ -15,6 +15,7 @@
  *            나머지(2-8~2-13)를 자습실로 — 시험실 사이에 자습실이 끼지 않게
  *            clusterAt 'front' 앞 번호부터 | 'best' 분반 교실이 가장 많이 들어가는 위치
  *   roomMode 'own': 분반을 개설강의실의 반 교실에 (흩어질 수 있음)
+ *   교차 배치(state.crossSeat): 반 단위 분반은 자기 반 교실이 아닌 교실(state.crossMap, 자동 한 칸씩 밀기)에서 시험
  *   수동 조정: state.roomRoles[교시][고사실id] = 'exam'|'wait'|'off'  (방 용도 직접 지정)
  *              state.placement[교시][분반id] = 고사실id        (분반 통째로 옮기기)
  *              state.splits[교시][분반id] = { roomId, count }  (분반의 뒤쪽 count명만 다른 방으로)
@@ -94,6 +95,21 @@
     return out;
   };
 
+  /** 교차 배치: 반 → 시험 볼 교실 (자기 반 교실 금지, 부정행위 방지)
+   *  자동: 반 번호순으로 한 칸씩 밀기 (1반 → 2반 교실, …, 마지막 반 → 1반 교실). 직접 지정(state.crossMap)은 덮어씀
+   *  @returns Map 반 → 고사실id */
+  TT.crossRooms = (state) => {
+    const rooms = state.rooms.filter((r) => r.type === 'class' && r.cls).sort((a, b) => a.cls - b.cls);
+    const out = new Map();
+    const manual = state.crossMap || {};
+    rooms.forEach((r, i) => {
+      const auto = rooms.length > 1 ? rooms[(i + 1) % rooms.length].id : r.id;
+      const m = manual[r.cls] && state.rooms.find((x) => x.id === manual[r.cls]);
+      out.set(+r.cls, m ? m.id : auto);
+    });
+    return out;
+  };
+
   /** 한 교시 배치 */
   TT.placeSlot = (state, idx, key) => {
     const subjects = TT.slotSubjects(state, idx, key);
@@ -143,7 +159,12 @@
     const roles = (state.roomRoles || {})[key] || {};
     const canExam = (r) => r.type !== 'convenience' && r.type !== 'study' && roles[r.id] !== 'wait' && roles[r.id] !== 'off';
     const free = (r) => use.get(r.id).kind === 'empty' && canExam(r);
-    const isHome = (r, u) => (r.type === 'class' && +r.cls === u.sec.roomCls) || r.name === u.sec.room;
+    const cross = state.crossSeat ? TT.crossRooms(state) : null;
+    const ownRoom = (r, u) => r.type === 'class' && +r.cls === u.sec.roomCls;
+    const okRoom = (r, u) => !cross || !ownRoom(r, u); // 교차 배치: 자기 반 교실은 피함
+    const isHome = (r, u) => (cross
+      ? !isNaN(u.sec.roomCls) && cross.get(u.sec.roomCls) === r.id
+      : ownRoom(r, u) || r.name === u.sec.room);
 
     // 1) 수동 지정 (나눈 학생 → 지정 방, 분반 → 지정 방)
     for (const u of units.filter((x) => x.forcedRoom)) {
@@ -163,8 +184,9 @@
       }
       // 3) 시험 지정 방 → 빈 특별실 → 빈 교실
       for (const u of big.filter((x) => !x.roomId)) {
-        const r = rooms.find((x) => free(x) && roles[x.id] === 'exam')
-          || rooms.find((x) => free(x) && x.type === 'special')
+        const r = rooms.find((x) => free(x) && okRoom(x, u) && roles[x.id] === 'exam')
+          || rooms.find((x) => free(x) && okRoom(x, u) && x.type === 'special')
+          || rooms.find((x) => free(x) && okRoom(x, u))
           || rooms.find((x) => free(x));
         if (r) assign(u, r);
       }
@@ -191,12 +213,13 @@
       }
       const rest = pending.filter((u) => !u.roomId).sort((a, b) => (a.sec.roomCls || 99) - (b.sec.roomCls || 99));
       for (const u of rest) {
-        const r = block.find((x) => free(x) && x.cap >= u.members.length) || block.find((x) => free(x));
+        const r = block.find((x) => free(x) && okRoom(x, u) && x.cap >= u.members.length)
+          || block.find((x) => free(x) && okRoom(x, u)) || block.find((x) => free(x));
         if (r) assign(u, r);
       }
       // 묶음이 모자라면(방 부족) 남은 아무 방
       for (const u of rest.filter((x) => !x.roomId)) {
-        const r = rooms.find((x) => free(x));
+        const r = rooms.find((x) => free(x) && okRoom(x, u)) || rooms.find((x) => free(x));
         if (r) assign(u, r);
       }
     }
@@ -204,9 +227,16 @@
     for (const u of big.filter((x) => !x.roomId)) {
       const r = rooms
         .filter((x) => use.get(x.id).kind === 'exam' && use.get(x.id).students.length + u.members.length <= x.cap)
-        .sort((a, b) => (a.cap - use.get(a.id).students.length) - (b.cap - use.get(b.id).students.length))[0];
+        .sort((a, b) => (okRoom(b, u) - okRoom(a, u)) || (a.cap - use.get(a.id).students.length) - (b.cap - use.get(b.id).students.length))[0];
       if (r) assign(u, r);
       else errors.push({ code: '응시미배치', text: `${TT.shortName(u.subject)} ${TT.sectionLabel(u.sec)} 분반(${u.members.length}명)을 넣을 고사실이 없습니다.` });
+    }
+
+    if (cross) {
+      for (const u of units) {
+        const r = u.roomId && rooms.find((x) => x.id === u.roomId);
+        if (r && ownRoom(r, u)) errors.push({ code: '자기반', text: `${TT.shortName(u.subject)} ${TT.sectionLabel(u.sec)}: 자기 반 교실(${r.name})에서 시험을 봅니다. 고사실을 바꾸세요.` });
+      }
     }
 
     // 편의반: 학생마다 정해진 편의반 고사실로
