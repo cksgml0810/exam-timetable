@@ -17,6 +17,11 @@
   const TT = (root.TT = root.TT || {});
 
   TT.DUTY_TYPES = { main: '정', sub: '부', wait: '자습', hall: '복도' };
+  /** 시수 표시용 종류: 별도 고사실 감독은 정·부와 따로 '별도' */
+  TT.DUTY_KINDS = { main: '정', sub: '부', conv: '별도', wait: '자습', hall: '복도' };
+  TT.dKind = (d) => (d.conv ? 'conv' : d.type);
+  /** 감독 자리 이름 (예: '정', '별도(정)') */
+  TT.dDutyName = (d) => (d.conv ? `별도 고사실${d.type === 'sub' ? '(부)' : ''}` : TT.DUTY_TYPES[d.type]);
 
   TT.dDefault = () => ({
     kind: 'director',
@@ -482,12 +487,12 @@
 
   /** 교사별 집계: { 교사id: { main, sub, wait, hall, total(+조정 제외), bySlot: { 교시key: duty } } } */
   TT.dStats = (ds, duties, assign) => {
-    const st = new Map(ds.teachers.map((t) => [t.id, { main: 0, sub: 0, wait: 0, hall: 0, total: 0, bySlot: {} }]));
+    const st = new Map(ds.teachers.map((t) => [t.id, { main: 0, sub: 0, conv: 0, wait: 0, hall: 0, total: 0, bySlot: {} }]));
     for (const d of duties) {
       const tid = assign.get(d.key)?.tid;
       if (!tid || !st.has(tid)) continue;
       const x = st.get(tid);
-      x[d.type]++;
+      x[TT.dKind(d)]++;
       x.total++;
       (x.bySlot[d.slotKey] = x.bySlot[d.slotKey] || []).push(d);
     }

@@ -195,8 +195,8 @@
   }
 
   function needOf(duties, slotKey) {
-    const c = { main: 0, sub: 0, wait: 0, hall: 0 };
-    duties.filter((d) => d.slotKey === slotKey).forEach((d) => c[d.type]++);
+    const c = { main: 0, sub: 0, conv: 0, wait: 0, hall: 0 };
+    duties.filter((d) => d.slotKey === slotKey).forEach((d) => c[TT.dKind(d)]++);
     return c;
   }
   const availCount = (ds, slotKey) => ds.teachers.filter((t) => !t.exclude && !(ds.off[t.id] || {})[slotKey]).length;
@@ -217,10 +217,10 @@
         noDate ? h('div.alert.warn', '시험 날짜가 비어 있는 날이 있습니다. 학년 담당이 2단계에서 날짜를 넣어야 다른 학년과 같은 날로 맞춰집니다 (지금은 "n일차"로 맞춥니다).') : null,
         pl.errors.length ? h('div.alert.warn', `학년 배치에 확인할 것 ${pl.errors.length}건 (정원 초과 등) — 학년 담당 7단계에서 확인하세요.`) : null);
     });
-    const head = h('tr', h('th', '날짜'), h('th', '교시'), ds.grades.map((g) => h('th', `${g.grade}학년`)), h('th.num', '정'), h('th.num', '부'), h('th.num', '자습'), h('th.num', '복도'), h('th.num', '필요'), h('th.num', '가능 교사'));
+    const head = h('tr', h('th', '날짜'), h('th', '교시'), ds.grades.map((g) => h('th', `${g.grade}학년`)), h('th.num', '정'), h('th.num', '부'), h('th.num', '별도'), h('th.num', '자습'), h('th.num', '복도'), h('th.num', '필요'), h('th.num', '가능 교사'));
     const rows = slots.map((s) => {
       const c = needOf(duties, s.key);
-      const need = c.main + c.sub + c.wait + c.hall;
+      const need = c.main + c.sub + c.conv + c.wait + c.hall;
       const av = availCount(ds, s.key);
       return h('tr',
         h('td', s.dayLabel), h('td', `${s.period}${s.time ? ' ' + s.time : ''}`),
@@ -228,9 +228,9 @@
           const sl = s.byGrade.get(g.id);
           if (!sl) return h('td.muted', '-');
           const k = (kind) => sl.rooms.filter((x) => x.kind === kind).length;
-          return h('td', h('div', sl.subjects.map(TT.shortName).join(', ')), h('small.muted', `시험 ${k('exam')} · 자습 ${k('wait')}` + (k('conv') ? ` · 편의 ${k('conv')}` : '')));
+          return h('td', h('div', sl.subjects.map(TT.shortName).join(', ')), h('small.muted', `시험 ${k('exam')} · 자습 ${k('wait')}` + (k('conv') ? ` · 별도 ${k('conv')}` : '')));
         }),
-        h('td.num', c.main), h('td.num', c.sub), h('td.num', c.wait), h('td.num', c.hall),
+        h('td.num', c.main), h('td.num', c.sub), h('td.num', c.conv || ''), h('td.num', c.wait), h('td.num', c.hall),
         h('td.num', h('strong', need)),
         h('td.num', { class: av < need ? 'text-err' : '' }, av));
     });
@@ -244,7 +244,7 @@
         ds.grades.length ? h('div.stack', cards) : h('p.muted', '아직 불러온 학년이 없습니다.')),
       slots.length ? h('div.card',
         h('h3', '교시별 감독 인원'),
-        h('p.muted', '시험실은 정·부 2명, 편의반은 정 1명, 자습·복도는 [3 감독 구역]에서 정한 구역마다 1명입니다. 가능 교사는 감독 제외·불가 교시를 뺀 인원입니다.'),
+        h('p.muted', '시험실은 정·부 2명, 별도 고사실(학년 배치의 편의반)은 1~2명 ([4 감독 배치 → 배치 조건]에서 정함), 자습·복도는 [3 감독 구역]에서 정한 구역마다 1명입니다. 가능 교사는 감독 제외·불가 교시를 뺀 인원입니다.'),
         h('div.table-scroll', h('table.tbl', h('thead', head), h('tbody', rows)))) : null);
   }
 
@@ -555,7 +555,7 @@
       const why = t.exclude ? '감독 제외' : (ds.off[t.id] || {})[d.slotKey] ? '불가 교시' : (t.max != null && t.max !== '' && st.total >= +t.max) ? `최대 ${t.max}회` : '';
       return { t, st, why, other, score: st.total + (+t.adjust || 0), warn: warnOf(t) };
     });
-    const order = (a, b) => a.score - b.score || a.st[d.type] - b.st[d.type] || a.t.name.localeCompare(b.t.name, 'ko');
+    const order = (a, b) => a.score - b.score || a.st[TT.dKind(d)] - b.st[TT.dKind(d)] || a.t.name.localeCompare(b.t.name, 'ko');
     const groups = [
       ['추천 — 이 교시에 비어 있는 교사 (감독 횟수 적은 순)', list.filter((x) => !x.other && !x.why && !x.warn)],
       ['조건 경고 — 넣을 수는 있지만 조건과 다름', list.filter((x) => !x.other && !x.why && x.warn)],
@@ -571,9 +571,9 @@
       onclick: () => (other ? swapWith(other) : set(t.id)),
     },
     h('strong', t.name, t.gender ? h('span.tg.' + (t.gender === '남' ? 'm' : 'f'), t.gender) : null, t.homeroom ? h('span.tg.hr', '담임') : null, t.fixed ? h('span.tg.fx', '전담') : null),
-    other ? h('small.pk-swap', `⇄ 지금 ${TT.DUTY_TYPES[other.type]} ${other.label}`) : null,
+    other ? h('small.pk-swap', `⇄ 지금 ${TT.dDutyName(other)} ${other.label}`) : null,
     warn && !why ? h('small.pk-warn', warn) : null,
-    h('span', `${score}회${t.adjust ? ` (조정 ${t.adjust > 0 ? '+' : ''}${t.adjust})` : ''}`), h('small', `정${st.main} 부${st.sub} 자습${st.wait} 복도${st.hall}`),
+    h('span', `${score}회${t.adjust ? ` (조정 ${t.adjust > 0 ? '+' : ''}${t.adjust})` : ''}`), h('small', `정${st.main} 부${st.sub}${st.conv ? ` 별도${st.conv}` : ''} 자습${st.wait} 복도${st.hall}`),
     why ? h('small', why) : null);
     const listBox = h('div.stack', groups.filter(([, l]) => l.length).map(([title, l]) => h('div.pick-group', h('div.pick-title', title, h('small.muted', ` ${l.length}명`)), h('div.pick-list', l.map(item)))));
     // 이름 찾기: 다시 그리지 않고 보이기/숨기기만 (한글 입력이 끊기지 않게)
@@ -593,7 +593,7 @@
       },
     });
     const body = h('div.stack',
-      h('p.muted', `${g.grade}학년 · ${TT.DUTY_TYPES[d.type]}${d.type === 'main' || d.type === 'sub' ? '감독' : ' 감독'} · ${d.label} — 지금: ${cur?.tid ? name(cur.tid) : '없음'}${cur?.manual ? ' (직접 지정)' : ''}`),
+      h('p.muted', `${g.grade}학년 · ${d.conv ? TT.dDutyName(d) + ' 감독' : TT.DUTY_TYPES[d.type] + (d.type === 'main' || d.type === 'sub' ? '감독' : ' 감독')} · ${d.label} — 지금: ${cur?.tid ? name(cur.tid) : '없음'}${cur?.manual ? ' (직접 지정)' : ''}`),
       mixed ? h('div.alert.info', `남녀 정·부 감독 교시입니다.${pt ? ` ${d.type === 'main' ? '부' : '정'}감독: ${pt.name}(${pt.gender || '성별 모름'}) → ${pt.gender === '남' ? '여' : pt.gender === '여' ? '남' : '반대 성별'} 교사를 고르세요.` : ''}`) : null,
       h('div.btn-row', search,
         cur?.manual ? h('button.btn', { onclick: () => set(null) }, '자동 배치 결과로 되돌리기') : null,
@@ -723,7 +723,7 @@
     const mark = (g, x) => {
       const list = c.duties.filter((d) => d.slotKey === s.key && d.gradeId === g.id && d.rooms.includes(x.room.id));
       const nm = (d) => (c.assign.get(d.key)?.tid ? name(c.assign.get(d.key).tid) : '미배정');
-      const label = (d) => (d.type === 'hall' ? `복도${zno(hallNo.get(d.key))}` : d.type === 'wait' ? `자습${zno(waitNo.get(d.key))}` : TT.DUTY_TYPES[d.type]);
+      const label = (d) => (d.type === 'hall' ? `복도${zno(hallNo.get(d.key))}` : d.type === 'wait' ? `자습${zno(waitNo.get(d.key))}` : d.conv ? `별도${d.type === 'sub' ? '(부)' : ''}` : TT.DUTY_TYPES[d.type]);
       const order = { main: 0, sub: 1, wait: 2, hall: 3 };
       list.sort((a, b) => order[a.type] - order[b.type]);
       const hit = list.some((d) => isHit(nm(d)));
@@ -750,11 +750,11 @@
   /** 교사별 시수표: 교사 × 교시, 빈칸을 누르면 감독 불가 교시로 표시 */
   function hoursTable(ds, c) {
     const toggleOff = (tid, sk) => up((s) => { s.off = { ...s.off }; const m = { ...(s.off[tid] || {}) }; if (m[sk]) delete m[sk]; else m[sk] = true; s.off[tid] = m; });
-    const ab = { main: '정', sub: '부', wait: '자', hall: '복' };
+    const ab = { main: '정', sub: '부', conv: '별', wait: '자', hall: '복' };
     const days = [...new Set(c.slots.map((s) => s.dayKey))];
     const head1 = h('tr', h('th', { rowspan: 2 }, '이름'), days.map((d) => h('th', { colspan: c.slots.filter((s) => s.dayKey === d).length }, c.slots.find((s) => s.dayKey === d).dayLabel)),
-      h('th', { colspan: 4 }, '감독 횟수'), h('th', { rowspan: 2 }, '조정'), h('th', { rowspan: 2 }, '합'));
-    const head2 = h('tr', c.slots.map((s) => h('th', s.period.replace('교시', ''))), h('th', '정'), h('th', '부'), h('th', '자습'), h('th', '복도'));
+      h('th', { colspan: 5 }, '감독 횟수'), h('th', { rowspan: 2 }, '조정'), h('th', { rowspan: 2 }, '합'));
+    const head2 = h('tr', c.slots.map((s) => h('th', s.period.replace('교시', ''))), h('th', '정'), h('th', '부'), h('th', '별도'), h('th', '자습'), h('th', '복도'));
     const rows = ds.teachers.map((t) => {
       const st = c.stats.get(t.id);
       const hit = isHit(t.name);
@@ -765,11 +765,11 @@
           const off = (ds.off[t.id] || {})[s.key];
           if (ds_.length) {
             const d = ds_[0];
-            return h('td.hcell.t-' + d.type + (ds_.length > 1 ? '.issue' : ''), { title: ds_.map((x) => `${TT.DUTY_TYPES[x.type]} ${gradeOf(ds, x.gradeId).grade}학년 ${x.label}`).join('\n'), onclick: () => pickTeacher(ds, c, d) }, ds_.map((x) => ab[x.type]).join(''));
+            return h('td.hcell.t-' + TT.dKind(d) + (ds_.length > 1 ? '.issue' : ''), { title: ds_.map((x) => `${TT.dDutyName(x)} ${gradeOf(ds, x.gradeId).grade}학년 ${x.label}`).join('\n'), onclick: () => pickTeacher(ds, c, d) }, ds_.map((x) => ab[TT.dKind(x)]).join(''));
           }
           return h('td.hcell' + (off ? '.off' : ''), { title: off ? '감독 불가 — 눌러서 해제' : '눌러서 감독 불가로 표시', onclick: () => toggleOff(t.id, s.key) }, off ? '×' : '');
         }),
-        h('td.num', st.main), h('td.num', st.sub), h('td.num', st.wait), h('td.num', st.hall),
+        h('td.num', st.main), h('td.num', st.sub), h('td.num', st.conv || ''), h('td.num', st.wait), h('td.num', st.hall),
         h('td.num', t.adjust ? (t.adjust > 0 ? '+' : '') + t.adjust : ''),
         h('td.num', h('strong', st.total + (+t.adjust || 0))));
     });
@@ -777,7 +777,7 @@
       const list = c.duties.filter((d) => d.slotKey === s.key);
       const got = list.filter((d) => c.assign.get(d.key)?.tid).length;
       return h('td.num', { class: got < list.length ? 'text-err' : '' }, `${got}/${list.length}`);
-    }), h('td', { colspan: 6 }));
+    }), h('td', { colspan: 7 }));
     return h('div.table-scroll', h('table.tbl.hours-tbl', h('thead', head1, head2), h('tbody', rows, need)));
   }
 
@@ -810,13 +810,7 @@
         periods.map((p) => h('label.check', h('input', { type: 'checkbox', checked: R.homeroomAvoid.includes(p), onchange: (e) => setR((r) => { r.homeroomAvoid = e.target.checked ? [...r.homeroomAvoid, p] : r.homeroomAvoid.filter((x) => x !== p); }) }), p)),
         hr ? null : h('small.muted', '— [1 교사 명단]에서 담임을 표시하세요.')),
       h('p.muted', '담임 교사는 그 교시에 다른 교사로 채울 수 없을 때만 들어갑니다. 교사마다 최대 횟수(예: 4회)·감독 제외는 [1 교사 명단]에서, 감독할 수 없는 교시는 아래 [교사별 시수표]에서 빈칸을 눌러 정합니다.'),
-      h('div.rule-row',
-        h('span', h('strong', '연속 감독')),
-        h('select', { onchange: (e) => setR((r) => (r.consecMax = +e.target.value)) },
-          [[0, '제한 없음'], [1, '연속 감독 피하기 (예: 1·2교시 연속 X)'], [2, '3교시 연속 피하기 (2교시 연속까지는 괜찮음)']].map(([v, t]) => h('option', { value: v, selected: (+R.consecMax || 0) === v }, t))),
-        h('span', { style: { marginLeft: '16px' } }, h('strong', '하루 최대')),
-        h('select', { onchange: (e) => setR((r) => (r.dayMax = e.target.value === '' ? null : +e.target.value)) },
-          [['', '제한 없음'], [1, '1회'], [2, '2회'], [3, '3회'], [4, '4회']].map(([v, t]) => h('option', { value: v, selected: String(R.dayMax ?? '') === String(v) }, t)))),
+      numRules(ds, c, setR),
       h('p.muted', '다른 교사로 채울 수 있으면 지키고, 사람이 모자라면 어쩔 수 없이 넘깁니다 (넘긴 곳은 아래에 주황색으로 알려 줍니다). 별도 고사실 전담 교사는 이 두 조건에서 빠집니다.'),
       convCard(ds),
       h('details', { open: mixedN ? true : null },
@@ -826,6 +820,31 @@
         h('div.table-scroll', table),
         mixedN ? h('button.btn.ghost', { onclick: () => setR((r) => (r.mixed = {})) }, '모두 해제') : null),
       h('p.muted', '조건을 바꾼 뒤에는 [자동 배치 다시 하기]를 누르세요. 직접 지정한 칸은 그대로 남습니다.'));
+  }
+
+  /** 연속 감독 · 하루 최대: 숫자 단추 (교시 수에 맞게) */
+  function numRules(ds, c, setR) {
+    const R = ds.rules;
+    const perDay = Math.max(2, ...ds.grades.map((g) => g.project.periods.length), ...[...new Set(c.slots.map((s) => s.dayKey))].map((d) => c.slots.filter((s) => s.dayKey === d).length));
+    const consec = +R.consecMax || 0;
+    const dayMax = R.dayMax == null || R.dayMax === '' ? 0 : +R.dayMax;
+    const btns = (cur, max, on) => h('div.num-btns',
+      h('button.nb' + (cur === 0 ? '.on' : ''), { onclick: () => on(0) }, '제한 없음'),
+      Array.from({ length: max }, (_, i) => i + 1).map((n) => h('button.nb' + (cur === n ? '.on' : ''), { onclick: () => on(n) }, n)));
+    // 미리보기: 하루 n교시에 연속 제한·하루 최대를 지키며 가장 많이 감독하는 모양
+    const pattern = [];
+    let run = 0, cnt = 0;
+    for (let i = 0; i < perDay; i++) {
+      const ok = (!consec || run < consec) && (!dayMax || cnt < dayMax);
+      pattern.push(ok);
+      if (ok) { run++; cnt++; } else run = 0;
+    }
+    return h('div.num-rules',
+      h('div.nr-row', h('span.nr-label', '연속 감독'), btns(consec, perDay - 1, (n) => setR((r) => (r.consecMax = n))), h('span.muted', consec ? `교시까지 연속 (${consec === 1 ? '연달아 감독하지 않음' : `${consec + 1}교시 연속은 피함`})` : '')),
+      h('div.nr-row', h('span.nr-label', '하루 최대'), btns(dayMax, perDay - 1, (n) => setR((r) => (r.dayMax = n || null))), h('span.muted', dayMax ? '회까지' : '')),
+      consec || dayMax ? h('div.nr-row', h('span.nr-label', '예시'),
+        h('div.nr-pattern', pattern.map((ok, i) => h('span.np' + (ok ? '.on' : ''), { title: ok ? '감독' : '쉼' }, `${i + 1}`))),
+        h('span.muted', `하루 ${perDay}교시일 때 한 선생님이 가장 많이 감독하는 모양 (색칠 = 감독)`)) : null);
   }
 
   /** 별도 고사실: 전담 교사 · 감독 인원 */
@@ -899,7 +918,7 @@
         h('p.muted', '방을 누르면 그 방의 감독을 바꿀 수 있습니다. 같은 번호의 자습·복도는 감독 1명이 함께 봅니다. 이름으로 찾으면 노란색, 확인이 필요한 방은 빨간 테두리입니다.'),
         mapView(ds, c, c.slots.find((x) => x.key === viewSlot)));
     } else {
-      body = h('div.card', h('p.muted', '정·부·자(습)·복(도). 감독 칸을 누르면 바꾸고, 빈칸을 누르면 그 교시를 감독 불가(×)로 표시합니다 (자동 배치를 다시 하면 반영).'), hoursTable(ds, c));
+      body = h('div.card', h('p.muted', '정·부·별(도 고사실)·자(습)·복(도). 감독 칸을 누르면 바꾸고, 빈칸을 누르면 그 교시를 감독 불가(×)로 표시합니다 (자동 배치를 다시 하면 반영).'), hoursTable(ds, c));
     }
     setTimeout(applyFind, 0);
     return h('div.stack', rulesCard(ds, c), top, tabs, body);

@@ -83,7 +83,15 @@
         }
       }
     }
-    const convText = [...conv].map(([room, m]) => `(${room} ${m.size}명) ${[...m].map(([id, nm]) => `${id} ${nm}`).join(', ')}`).join(' / ');
+    // 그날 별도 고사실 감독 교사
+    const convWho = new Map();
+    for (const d of ctx.duties.filter((x) => x.conv && daySlots.some((s) => s.key === x.slotKey))) {
+      const k = d.label;
+      if (!convWho.has(k)) convWho.set(k, new Set());
+      const nm = ctx.nameOf(d);
+      if (nm) convWho.get(k).add(nm);
+    }
+    const convText = [...conv].map(([room, m]) => `(${room} ${m.size}명${convWho.get(room)?.size ? ` · 감독 ${[...convWho.get(room)].join('·')}` : ''}) ${[...m].map(([id, nm]) => `${id} ${nm}`).join(', ')}`).join(' / ');
     box(ws, 2, 1, 2, 3, first.dayLabel, { bold: true, size: 12, border: false, align: 'left' });
     if (convText && last >= 4) box(ws, 2, 4, 2, last, `* 별도 고사실(총 ${[...conv.values()].reduce((t, m) => t + m.size, 0)}명): ${convText}`, { border: false, align: 'left', size: 9 });
     ws.getRow(2).height = 22;
@@ -175,17 +183,20 @@
   /* ---------- 감독 시수표 ---------- */
   function sheetHours(wb, ds, ctx) {
     const ws = wb.addWorksheet('감독 시수표');
-    const ab = { main: '정', sub: '부', wait: '자습', hall: '복도' };
+    const ab = { main: '정', sub: '부', conv: '별도', wait: '자습', hall: '복도' };
+    const KINDS = Object.keys(ab);
+    const fillK = (t) => (t === 'wait' ? C.wait : t === 'conv' ? C.conv : undefined);
     // 교시마다 그 교시에 있는 감독 종류만 열로
     const cols = [];
     for (const s of ctx.slots) {
-      const types = Object.keys(ab).filter((t) => ctx.duties.some((d) => d.slotKey === s.key && d.type === t));
+      const types = KINDS.filter((t) => ctx.duties.some((d) => d.slotKey === s.key && TT.dKind(d) === t));
       types.forEach((t) => cols.push({ s, t }));
     }
     const c0 = 3;
     const cEnd = c0 + cols.length - 1;
     const cSum = cEnd + 1;
-    box(ws, 1, 1, 1, cSum + 7, `[${ctx.title ? ctx.title + ' ' : ''}감독 시수표]`, { bold: true, size: 14, border: false, align: 'left' });
+    const N = KINDS.length; // 종류별 합계 열 수
+    box(ws, 1, 1, 1, cSum + N + 3, `[${ctx.title ? ctx.title + ' ' : ''}감독 시수표]`, { bold: true, size: 14, border: false, align: 'left' });
     box(ws, 2, 1, 4, 1, '순번', { bold: true, fill: C.head });
     box(ws, 2, 2, 4, 2, '이름', { bold: true, fill: C.head });
     // 날짜 / 교시 / 종류 머리글
@@ -203,46 +214,46 @@
       }
       i += n;
     }
-    cols.forEach((x, k) => put(ws, 4, c0 + k, ab[x.t], { size: 9, fill: x.t === 'wait' ? C.wait : C.head }));
-    box(ws, 2, cSum, 3, cSum + 4, '감독 시수 합', { bold: true, fill: C.grade });
-    ['정', '부', '자습', '복도', '합'].forEach((t, k) => put(ws, 4, cSum + k, t, { bold: true, fill: C.head }));
-    box(ws, 2, cSum + 5, 4, cSum + 5, '조정\n(이월·혜택)', { bold: true, fill: C.head, size: 9 });
-    box(ws, 2, cSum + 6, 4, cSum + 6, '최종', { bold: true, fill: C.head });
-    box(ws, 2, cSum + 7, 4, cSum + 7, '비고', { bold: true, fill: C.head });
+    cols.forEach((x, k) => put(ws, 4, c0 + k, ab[x.t], { size: 9, fill: fillK(x.t) || C.head }));
+    box(ws, 2, cSum, 3, cSum + N, '감독 시수 합', { bold: true, fill: C.grade });
+    [...KINDS.map((t) => ab[t]), '합'].forEach((t, k) => put(ws, 4, cSum + k, t, { bold: true, fill: C.head }));
+    box(ws, 2, cSum + N + 1, 4, cSum + N + 1, '조정\n(이월·혜택)', { bold: true, fill: C.head, size: 9 });
+    box(ws, 2, cSum + N + 2, 4, cSum + N + 2, '최종', { bold: true, fill: C.head });
+    box(ws, 2, cSum + N + 3, 4, cSum + N + 3, '비고', { bold: true, fill: C.head });
     let r = 5;
     ds.teachers.forEach((t, n) => {
       const st = ctx.stats.get(t.id);
       put(ws, r, 1, n + 1);
       put(ws, r, 2, t.name, { bold: true });
       cols.forEach((x, k) => {
-        const has = (st.bySlot[x.s.key] || []).filter((d) => d.type === x.t).length;
-        put(ws, r, c0 + k, has || null, { fill: has ? (x.t === 'wait' ? C.wait : 'FFEEF2FF') : undefined });
+        const has = (st.bySlot[x.s.key] || []).filter((d) => TT.dKind(d) === x.t).length;
+        put(ws, r, c0 + k, has || null, { fill: has ? fillK(x.t) || 'FFEEF2FF' : undefined });
       });
       const L = (c) => ws.getColumn(c).letter;
       // 종류별 합계는 수식으로 (엑셀에서 손으로 고쳐도 다시 계산되도록)
-      ['main', 'sub', 'wait', 'hall'].forEach((type, k) => {
+      KINDS.forEach((type, k) => {
         const refs = cols.map((x, kk) => (x.t === type ? `${L(c0 + kk)}${r}` : null)).filter(Boolean);
         put(ws, r, cSum + k, refs.length ? { formula: `SUM(${refs.join(',')})`, result: st[type] } : 0);
       });
-      put(ws, r, cSum + 4, { formula: `SUM(${L(cSum)}${r}:${L(cSum + 3)}${r})`, result: st.total }, { bold: true });
-      put(ws, r, cSum + 5, +t.adjust || null);
-      put(ws, r, cSum + 6, { formula: `${L(cSum + 4)}${r}+N(${L(cSum + 5)}${r})`, result: st.total + (+t.adjust || 0) }, { bold: true });
-      put(ws, r, cSum + 7, [t.exclude ? '감독 제외' : '', t.homeroom ? '담임' : '', t.fixed ? `${t.fixed} 전담` : '', t.max != null && t.max !== '' ? `최대 ${t.max}회` : '', t.note || ''].filter(Boolean).join(', '), { align: 'left', size: 9 });
-      if (t.exclude) for (let c = 1; c <= cSum + 7; c++) ws.getCell(r, c).font = { name: '맑은 고딕', size: 9, color: { argb: 'FF9CA3AF' } };
+      put(ws, r, cSum + N, { formula: `SUM(${L(cSum)}${r}:${L(cSum + N - 1)}${r})`, result: st.total }, { bold: true });
+      put(ws, r, cSum + N + 1, +t.adjust || null);
+      put(ws, r, cSum + N + 2, { formula: `${L(cSum + N)}${r}+N(${L(cSum + N + 1)}${r})`, result: st.total + (+t.adjust || 0) }, { bold: true });
+      put(ws, r, cSum + N + 3, [t.exclude ? '감독 제외' : '', t.homeroom ? '담임' : '', t.fixed ? `${t.fixed} 전담` : '', t.max != null && t.max !== '' ? `최대 ${t.max}회` : '', t.note || ''].filter(Boolean).join(', '), { align: 'left', size: 9 });
+      if (t.exclude) for (let c = 1; c <= cSum + N + 3; c++) ws.getCell(r, c).font = { name: '맑은 고딕', size: 9, color: { argb: 'FF9CA3AF' } };
       r++;
     });
     // 합계 줄
     put(ws, r, 1, '', { fill: C.head });
     put(ws, r, 2, '합계', { bold: true, fill: C.head });
-    for (let c = c0; c <= cSum + 6; c++) {
+    for (let c = c0; c <= cSum + N + 2; c++) {
       const L = ws.getColumn(c).letter;
       put(ws, r, c, { formula: `SUM(${L}5:${L}${r - 1})` }, { bold: true, fill: C.head });
     }
-    put(ws, r, cSum + 7, '', { fill: C.head });
+    put(ws, r, cSum + N + 3, '', { fill: C.head });
     ws.getColumn(1).width = 5; ws.getColumn(2).width = 9;
     for (let c = c0; c <= cEnd; c++) ws.getColumn(c).width = 4.2;
-    for (let c = cSum; c <= cSum + 6; c++) ws.getColumn(c).width = 6;
-    ws.getColumn(cSum + 7).width = 30;
+    for (let c = cSum; c <= cSum + N + 2; c++) ws.getColumn(c).width = 6;
+    ws.getColumn(cSum + N + 3).width = 30;
     ws.views = [{ state: 'frozen', xSplit: 2, ySplit: 4 }];
     ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '2:4', margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 } };
     return ws;
@@ -270,7 +281,7 @@
         list.sort((a, b) => ctx.slots.indexOf(a.s) - ctx.slots.indexOf(b.s));
         const text = list.map(({ s, x }) => {
           const g = ds.grades.find((y) => y.id === x.gradeId);
-          return `${s.period} ${TT.DUTY_TYPES[x.type]} ${g.grade}학년 ${x.label}`;
+          return `${s.period} ${TT.dDutyName(x)} ${g.grade}학년 ${x.label}`;
         }).join('\n');
         lines = Math.max(lines, list.length);
         put(ws, r, 4 + k, text, { align: 'left', size: 9 });
